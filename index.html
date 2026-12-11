@@ -12778,6 +12778,730 @@
       return source;
     }
 
+    // Source: src/conte-package.js
+    // Blocks -> roster -> conte package. No screen and no app state: a host passes what it owns.
+
+    function entityExcludedFromMaterials(entity) {
+      return Boolean(entity && entity.excludedFromMaterials);
+    }
+
+    function syncEntityScopeTags(entity) {
+      entity.tags = uniq((entity.tags || []).filter(tag => tag !== 'scope:project' && tag !== 'scope:document').concat(entity.scope === 'project' ? ['scope:project'] : ['scope:document']));
+    }
+
+    function setEntityScope(entity, scope, documentId) {
+      if (!entity) return;
+      entity.scope = scope === 'project' ? 'project' : 'document';
+      entity.sourceDocumentId = entity.scope === 'project' ? 'project-common' : (documentId || '');
+      syncEntityScopeTags(entity);
+    }
+
+    function extractProjectMeta(blocks) {
+      const meta = { title: '', episode: '' };
+      for (const b of blocks) {
+        if (!meta.title && b.type === 'front_title') meta.title = b.text;
+        if (!meta.episode && b.type === 'front_episode') meta.episode = b.text;
+      }
+      return meta;
+    }
+
+    function makeEntity(name, type, sourceBlockId, confidence, status) {
+      return {
+        id: seededId(type.slice(0, 4), name),
+        type,
+        name: norm(name),
+        aliases: [],
+        gender: '',
+        age: '',
+        profile: {},
+        summary: '',
+        status,
+        authority: 'inferred',
+        scope: 'document',
+        sourceDocumentId: '',
+        sourceRefs: sourceBlockId ? [sourceBlockId] : [],
+        tags: [],
+        fixedFactIds: [],
+        revisionNoteIds: [],
+        confidence
+      };
+    }
+
+    function authorityRank(authority) {
+      return ({ inferred: 0, draft: 1, soft: 2, hard: 3 })[authority] || 0;
+    }
+
+    function promoteEntity(entity, status, authority, tags) {
+      if (!entity) return null;
+      if (status) {
+        if (!entity.status || entity.status === 'candidate' || status === 'confirmed') entity.status = status;
+        else if (entity.status !== 'confirmed' && status === 'observed') entity.status = status;
+      }
+      if (authority && authorityRank(authority) > authorityRank(entity.authority || 'inferred')) entity.authority = authority;
+      if (tags && tags.length) entity.tags = uniq((entity.tags || []).concat(tags));
+      return entity;
+    }
+
+    function upsertEntity(project, name, type, sourceBlockId, confidence, status, options) {
+      const clean = options && options.literalName ? norm(name) : normalizeEntityName(name, type);
+      if (!clean) return null;
+      const id = seededId(type.slice(0, 4), clean);
+      let entity = project.entities.find(e => e.id === id || e.name === clean || (e.aliases || []).includes(clean));
+      if (!entity) {
+        entity = makeEntity(clean, type, sourceBlockId, confidence, status);
+        const block = sourceBlockId ? (project.sourceBlocks || []).find(b => b.id === sourceBlockId) : null;
+        setEntityScope(entity, block && block.sourceDocumentId === 'project-common' ? 'project' : 'document', block && block.sourceDocumentId || project.activeDocumentId);
+        project.entities.push(entity);
+      } else if (sourceBlockId && entity.sourceRefs.indexOf(sourceBlockId) < 0) {
+        entity.sourceRefs.push(sourceBlockId);
+        entity.confidence = Math.max(entity.confidence || 0, confidence || 0);
+        if (!entity.sourceDocumentId) {
+          const block = (project.sourceBlocks || []).find(b => b.id === sourceBlockId);
+          setEntityScope(entity, block && block.sourceDocumentId === 'project-common' ? 'project' : (entity.scope || 'document'), block && block.sourceDocumentId || project.activeDocumentId);
+        }
+      }
+      promoteEntity(entity, status);
+      return entity;
+    }
+
+    function isLikelyInlineCharacterName(name) {
+      const clean = normalizeEntityName(name, 'character');
+      if (!clean || charLen(clean) < 2 || charLen(clean) > 12) return false;
+      if (/^(コンテ|シーン|カット|ページ|アップ|ロング|モブ|セリフ|オフ|ナレーション|テロップ|ＢＧＭ|BGM|ＳＥ|SE)$/i.test(clean)) return false;
+      if (/([ァ-ヴー])\1{2,}/.test(clean)) return false;
+      return /^[ァ-ヴー・]+$/.test(clean);
+    }
+
+    function collectInlineCharacterMentions(project) {
+      const stats = new Map();
+      (project.sourceBlocks || []).forEach((block) => {
+        const text = String(block.text || block.rawText || '');
+        if (!text) return;
+        const title = block.type === 'front_title';
+        const body = block.zone === 'body';
+        if (!title && !body) return;
+        Array.from(text.matchAll(/[ァ-ヴー]{2,12}/g)).forEach((match) => {
+          const name = normalizeEntityName(match[0], 'character');
+          if (!isLikelyInlineCharacterName(name)) return;
+          const item = stats.get(name) || { title: 0, body: 0, refs: [] };
+          if (title) item.title += 1;
+          if (body) item.body += 1;
+          item.refs = uniq(item.refs.concat(block.id));
+          stats.set(name, item);
+        });
+      });
+      const confirmedCharacters = (project.entities || []).filter(e => e.type === 'character' && e.status === 'confirmed' && e.name);
+      stats.forEach((item, name) => {
+        const knownCharacter = confirmedCharacters.some(e => e.name === name || name.includes(e.name));
+        if (confirmedCharacters.some(e => e.name !== name && e.name.includes(name))) return;
+        if (!item.title && !knownCharacter) return;
+        if (item.body < 1) return;
+        const entity = upsertEntity(project, name, 'character', item.refs[0], 0.64, 'observed');
+        if (!entity) return;
+        item.refs.slice(1, 8).forEach(ref => { entity.sourceRefs = uniq((entity.sourceRefs || []).concat(ref)); });
+        promoteEntity(entity, 'observed', 'inferred', ['source:inline-mention']);
+      });
+    }
+
+    function dialogSpeakerNamesForBlock(block) {
+      if (!block) return [];
+      const names = Array.isArray(block.speakerNames) && block.speakerNames.length
+        ? block.speakerNames
+        : splitDialogSpeakerNames(block.speaker || block.characterName || '');
+      return uniq(names.map(name => normalizeEntityName(name, 'character') || normalizeSpeakerName(name)).filter(Boolean));
+    }
+
+    const ORG_NAME_SUFFIX_ALT = '研究センター|研究所|評議会|会社|省|庁|局|課|社|ラボ';
+
+    const ORG_NAME_SUFFIX_RE = new RegExp('(?:' + ORG_NAME_SUFFIX_ALT + ')$', 'u');
+
+    const ORG_FORM_WORDS = ['株式会社', '有限会社', '合同会社', '民間軍事会社'];
+
+    function isPlausibleOrganizationName(name) {
+      const clean = norm(name);
+      if (!clean || ORG_FORM_WORDS.includes(clean)) return false;
+      const suffix = clean.match(ORG_NAME_SUFFIX_RE);
+      if (!suffix) return true;
+      return charLen(clean.slice(0, clean.length - suffix[0].length)) >= 2;
+    }
+
+    function extractEntities(project, dictionaryEntries) {
+      const orgRegex = new RegExp('(民間軍事会社|[一-龠々ァ-ヴーA-Za-z0-9・]+(?:' + ORG_NAME_SUFFIX_ALT + '))', 'g');
+      const dialogSpeakers = uniq((project.sourceBlocks || []).flatMap(b => dialogSpeakerNamesForBlock(b)).filter(Boolean));
+      let previousSceneLocation = '';
+      project.sourceBlocks.forEach((b, blockIndex) => {
+        if (b.type === 'cast_entry') {
+          const castMetas = extractCastMetas(b.text || '');
+          const fromFront = b.meta && (b.meta.evidence || []).includes('front cast');
+          castMetas.forEach((meta, index) => {
+            const matchedSpeaker = fromFront ? matchedDialogSpeakerForCandidate(meta.name, dialogSpeakers) : '';
+            const confidence = matchedSpeaker ? 0.98 : (index === 0 ? 0.92 : 0.78);
+            const entity = upsertEntity(project, meta.name, 'character', b.id, confidence, 'confirmed');
+            applyCharacterProfileToEntity(entity, meta.profile || meta);
+            if (entity && b.characterGender && !entity.gender) applyCharacterProfileToEntity(entity, { gender: b.characterGender, age: b.characterAge });
+            promoteEntity(entity, 'confirmed', matchedSpeaker ? 'soft' : (fromFront ? 'draft' : 'soft'), [matchedSpeaker ? 'source:front-dialog-match' : (fromFront ? 'source:front-matter' : 'source:cast-list')]);
+            if (matchedSpeaker && entity && matchedSpeaker !== entity.name) entity.aliases = uniq((entity.aliases || []).concat(matchedSpeaker));
+            addCharacterAliasesFromCastLine(entity, b.text || '');
+            const description = meta.description || (index === 0 ? frontCharacterDescription(project, b, blockIndex) : '');
+            if (entity && description) {
+              const claim = addClaim(project, entity, 'confirmed_fact', '確認事項: ' + description, fromFront ? 'draft' : 'soft', [b.id]);
+              if (claim) entity.fixedFactIds = uniq((entity.fixedFactIds || []).concat(claim.id));
+            }
+          });
+        }
+        if (b.type === 'cast_note') return;
+        if ((b.characterName && b.type !== 'cast_entry') || b.speaker) {
+          const fromDialog = Boolean(b.speaker || b.type === 'dialog' || b.type === 'monologue' || b.type === 'narration');
+          const speakerNames = fromDialog ? dialogSpeakerNamesForBlock(b) : [normalizeEntityName(b.characterName || '', 'character')].filter(Boolean);
+          speakerNames.forEach((speakerName) => {
+            const frontMatched = matchedFrontCandidateForSpeaker(speakerName, project.sourceBlocks);
+            const entity = upsertEntity(project, frontMatched || speakerName, 'character', b.id, frontMatched ? 0.98 : (fromDialog ? 0.94 : 0.88), fromDialog ? 'confirmed' : 'candidate');
+            if (frontMatched && entity && speakerName !== entity.name) entity.aliases = uniq((entity.aliases || []).concat(speakerName));
+            if (fromDialog) promoteEntity(entity, 'confirmed', frontMatched ? 'soft' : 'draft', [frontMatched ? 'source:front-dialog-match' : 'source:dialog']);
+          });
+        }
+        if (b.locationName) {
+          const fromScene = b.type === 'scene_heading';
+          const entity = upsertEntity(project, b.locationName, 'place', b.id, fromScene ? 0.94 : 0.72, fromScene ? 'confirmed' : 'candidate');
+          if (fromScene) promoteEntity(entity, 'confirmed', 'draft', ['source:scene']);
+          if (entity && b.timeOfDay) promoteEntity(entity, '', '', ['time:' + b.timeOfDay]);
+        }
+        if (b.type === 'scene_heading') {
+          extractPlaceCandidates(b.text || '', previousSceneLocation).forEach((place, index) => {
+            const entity = upsertEntity(project, place, 'place', b.id, index === 0 ? 0.94 : 0.86, 'confirmed');
+            promoteEntity(entity, 'confirmed', 'draft', ['source:scene']);
+            if (entity && b.timeOfDay) promoteEntity(entity, '', '', ['time:' + b.timeOfDay]);
+          });
+          if (b.locationName) previousSceneLocation = b.locationName;
+        }
+        const text = b.text || '';
+        Array.from(text.matchAll(orgRegex))
+          .filter(m => isPlausibleOrganizationName(m[1]))
+          .forEach(m => upsertEntity(project, m[1], 'organization', b.id, 0.70, 'candidate'));
+        (dictionaryEntries || []).forEach(entry => {
+          if (text.includes(entry.term)) upsertEntity(project, entry.term, entry.type, b.id, 0.72, 'observed', { literalName: true });
+        });
+      });
+
+      attachCastNotesToCharacters(project);
+      collectInlineCharacterMentions(project);
+      project.entities.sort((a, b) => String(a.type).localeCompare(String(b.type)) || String(a.name).localeCompare(String(b.name)));
+    }
+
+    function matchedDialogSpeakerForCandidate(candidateName, speakers) {
+      const candidate = normalizeEntityName(candidateName, 'character');
+      return (speakers || []).find(speaker => characterNamesLikelySame(candidate, speaker)) || '';
+    }
+
+    function matchedFrontCandidateForSpeaker(speakerName, blocks) {
+      const speaker = normalizeEntityName(speakerName, 'character');
+      if (!speaker) return '';
+      const candidates = (blocks || [])
+        .filter(b => b.type === 'cast_entry' && b.meta && (b.meta.evidence || []).includes('front cast'))
+        .map(b => normalizeEntityName(b.characterName || extractCastNames(b.text || '')[0] || b.text || '', 'character'))
+        .filter(Boolean);
+      return candidates.find(candidate => characterNamesLikelySame(candidate, speaker)) || '';
+    }
+
+    function characterNamesLikelySame(candidate, speaker) {
+      const a = normalizeEntityName(candidate, 'character');
+      const b = normalizeEntityName(speaker, 'character');
+      if (!a || !b) return false;
+      if (a === b) return true;
+      if (charLen(a) < 2 || charLen(b) < 2) return false;
+      return a.endsWith(b) || a.startsWith(b + '・') || a.startsWith(b + ' ') || a.includes('（' + b + '）') || a.includes('(' + b + ')');
+    }
+
+    function addCharacterAliasesFromCastLine(entity, text) {
+      if (!entity) return entity;
+      const aliases = extractCharacterAliases(text, entity.name);
+      if (aliases.length) entity.aliases = uniq((entity.aliases || []).concat(aliases).filter(alias => alias !== entity.name));
+      return entity;
+    }
+
+    function extractCharacterAliases(text, primaryName) {
+      const aliases = [];
+      const raw = String(text || '');
+      Array.from(raw.matchAll(/[（(]([^）)]+)[）)]/g)).forEach((match) => {
+        String(match[1] || '').split(/[、，／/・\s]+/).forEach((part) => {
+          const alias = normalizeEntityName(part, 'character');
+          if (alias && alias !== primaryName) aliases.push(alias);
+        });
+      });
+      return uniq(aliases);
+    }
+
+    function removeCharacterProfileFragments(value) {
+      return norm(value)
+        .replace(/(?:男性|女性|男子|女子|性別不明|不詳|その他|中性|無性|両性)/g, '')
+        .replace(/[（(]\s*(?:男|女|男性|女性|[0-9０-９〇零一二三四五六七八九十百]{1,3})\s*[）)]/g, '')
+        .replace(/[0-9０-９〇零一二三四五六七八九十百]{1,3}\s*(?:代|歳|才)/g, '')
+        .replace(/^[\s、，。・：:]+|[\s、，。・：:]+$/g, '')
+        .trim();
+    }
+
+    function applyCharacterProfileToEntity(entity, profile) {
+      if (!entity || entity.type !== 'character' || !profile) return entity;
+      if (profile.gender) entity.gender = profile.gender;
+      if (profile.age) entity.age = profile.age;
+      entity.profile = Object.assign({}, entity.profile || {}, {
+        gender: entity.gender || '',
+        age: entity.age || ''
+      });
+      const profileTags = characterProfileTags(entity.profile);
+      if (profileTags.length) {
+        entity.tags = uniq((entity.tags || []).filter(tag => !/^gender:|^age:/.test(tag)).concat(profileTags));
+      }
+      return entity;
+    }
+
+    function extractCastMetas(text) {
+      const raw = norm(text)
+        .replace(CAST_SECTION_HEAD_RE, '')
+        .replace(SCENE_MARKER_TRIM_RE, '')
+        .replace(/^[：:]/, '')
+        .trim();
+      const names = extractCastNames(text);
+      return names.map((name, index) => {
+        const profile = parseCharacterProfileFromCastText(text, name);
+        let description = index === 0 ? raw
+          .replace(new RegExp('^' + escapeRegExp(name)), '')
+          .replace(/^[（(][0-9０-９?？一二三四五六七八九十]{1,4}[）)]/, '')
+          .replace(/^[①-⑳\s：:、，・\-]+/, '')
+          .trim() : '';
+        description = removeCharacterProfileFragments(description);
+        if (description === name || description.length > 120) description = '';
+        return { name, description, gender: profile.gender, age: profile.age, profile };
+      });
+    }
+
+    function isFrontCharacterInfoLine(text) {
+      const raw = norm(text);
+      if (!raw || charLen(raw) < 3 || charLen(raw) > 120) return false;
+      if (isCastSectionLine(raw) || isSceneHeading(raw) || isSectionMarkerLine(raw) || parseDialog(raw) || isRevisionLine(raw)) return false;
+      if (isFrontMatterMetaLine(raw)) return false;
+      return /[。！？、，]|主人公|貴族|軍人|故人|隊長|老人|若者|研究者|旅人|リーダー|巫女|護衛|男性|女性/.test(raw);
+    }
+
+    function frontCharacterDescription(project, block, blockIndex) {
+      if (!block || block.type !== 'cast_entry') return '';
+      const evidence = block.meta && block.meta.evidence || [];
+      const fromFront = evidence.includes('front cast') || block.zone === 'front_matter' || block.zone === 'cast_list';
+      if (!fromFront) return '';
+      const next = (project.sourceBlocks || [])[blockIndex + 1];
+      if (!next || next.pageNo !== block.pageNo || next.type === 'cast_entry' || next.zone === 'body') return '';
+      const text = norm(next.text || next.rawText || '');
+      return isFrontCharacterInfoLine(text) ? text : '';
+    }
+
+    function attachCastNotesToCharacters(project) {
+      let lastEntity = null;
+      (project.sourceBlocks || []).forEach((block) => {
+        if (block.type === 'cast_entry') {
+          const name = extractCastNames(block.text || '')[0] || block.characterName || '';
+          lastEntity = name ? upsertEntity(project, name, 'character', block.id, 0.9, 'confirmed') : null;
+          if (lastEntity) {
+            applyCharacterProfileToEntity(lastEntity, parseCharacterProfileFromCastText(block.text || '', name));
+            promoteEntity(lastEntity, 'confirmed', block.zone === 'cast_list' ? 'soft' : 'draft', ['source:cast-list']);
+          }
+          return;
+        }
+        if (!lastEntity || block.type !== 'cast_note') return;
+        const text = norm(block.text || block.rawText || '');
+        if (!isFrontCharacterInfoLine(text) && !isCastDescriptionLine(text)) return;
+        const claim = addClaim(project, lastEntity, 'confirmed_fact', '確認事項: ' + text, 'soft', [block.id]);
+        if (claim) {
+          lastEntity.fixedFactIds = uniq((lastEntity.fixedFactIds || []).concat(claim.id));
+          lastEntity.sourceRefs = uniq((lastEntity.sourceRefs || []).concat(block.id));
+        }
+      });
+    }
+
+    // In Japanese screenplays 「同・…」 means "same place as the previous scene" and is not a place name.
+    function extractPlaceCandidates(text, previousLocation) {
+      const previous = norm(previousLocation || '');
+      const candidates = [];
+      expandSceneHeadingRuns(text).forEach((part) => {
+        const meta = parseSceneMeta(part, previous);
+        if (meta.locationName) candidates.push(meta.locationName);
+      });
+      if (isPartLabelLine(text) || isSectionLabel(cleanPlaceName(text))) return candidates;
+      const raw = resolveRelativeLocationName(cleanPlaceName(text), previous);
+      if (raw && !isLikelyNonPlaceName(raw)) candidates.push(raw);
+      String(raw || text || '').split(new RegExp('[' + SCENE_MARKER_CHARS + '／/]')).forEach((part) => {
+        const place = resolveRelativeLocationName(cleanPlaceName(part), previous);
+        if (place && !isLikelyNonPlaceName(place)) candidates.push(place);
+      });
+      return uniq(candidates).filter(place => charLen(place) >= 2 && charLen(place) <= 60);
+    }
+
+    function addClaim(project, targetEntity, claimType, text, authority, evidence) {
+      if (!targetEntity || !text) return null;
+      const id = seededId('claim', targetEntity.id + text);
+      if (project.settingClaims.some(c => c.id === id)) return null;
+      const claim = {
+        id,
+        targetId: targetEntity.id,
+        claimType,
+        text,
+        authority: authority || 'inferred',
+        evidence: evidence || [],
+        scope: targetEntity.scope || 'document',
+        sourceDocumentId: targetEntity.sourceDocumentId || ''
+      };
+      project.settingClaims.push(claim);
+      return claim;
+    }
+
+    function conteExportProjectTitle(project) {
+      const p = project || {};
+      const meta = p.project || {};
+      const workspace = p.workspace || {};
+      return norm(meta.savedProjectTitle || workspace.title || meta.title || 'untitled');
+    }
+
+    function conteExportDocumentById(project, id) {
+      return (project && project.documents || []).find(doc => doc.id === id) || null;
+    }
+
+    function conteExportSortedBlocks(project, docOrder) {
+      const docRank = id => (docOrder.has(id) ? docOrder.get(id) : docOrder.size);
+      return (project && project.sourceBlocks || []).slice().sort((a, b) => {
+        const docA = String(a.sourceDocumentId || '');
+        const docB = String(b.sourceDocumentId || '');
+        if (docA !== docB) return docRank(docA) - docRank(docB) || docA.localeCompare(docB);
+        return (Number(a.pageNo) || 0) - (Number(b.pageNo) || 0)
+          || (Number(a.globalOrder || a.order) || 0) - (Number(b.globalOrder || b.order) || 0);
+      });
+    }
+
+    function conteExportBlockType(block) {
+      const type = block && block.type || '';
+      if (type === 'body_text') return 'action';
+      if (['section_marker', 'scene_heading', 'action', 'dialog', 'narration', 'telop', 'monologue', 'transition', 'sound_cue', 'music_cue'].includes(type)) return type;
+      return '';
+    }
+
+    function conteExportIsDialogueType(type) {
+      return ['dialog', 'narration', 'telop', 'monologue'].includes(type);
+    }
+
+    function conteExportAssignDefault(type) {
+      return conteExportIsDialogueType(type) ? 'dialog' : 'action';
+    }
+
+    function conteExportableSourceBlock(block) {
+      if (!block) return false;
+      const conteType = conteExportBlockType(block);
+      if (!conteType) return false;
+      if (['page_metadata', 'front_matter', 'cast_list', 'body_end'].includes(block.zone)) return false;
+      const text = String(block.text || block.normalizedText || block.rawText || '').trim();
+      if (!text) return false;
+      return block.zone === 'body' || Boolean(block.assignableToCut);
+    }
+
+    const CONTE_META_LIST_LIMIT = 8;
+
+    function conteExportBlockMeta(block) {
+      const meta = block && block.meta || {};
+      const confidence = Number(meta.confidence != null ? meta.confidence : block && block.confidence);
+      return {
+        confidence: Number.isFinite(confidence) ? confidence : 0,
+        evidence: Array.isArray(meta.evidence) ? meta.evidence.slice(0, CONTE_META_LIST_LIMIT) : [],
+        warnings: Array.isArray(meta.warnings) ? meta.warnings.slice(0, CONTE_META_LIST_LIMIT) : []
+      };
+    }
+
+    function conteExportBlock(block, index, project) {
+      if (!conteExportableSourceBlock(block)) return null;
+      const conteType = conteExportBlockType(block);
+      const doc = conteExportDocumentById(project, block.sourceDocumentId);
+      const text = String(block.text || block.normalizedText || block.rawText || '').trim();
+      const rawText = String(block.rawText || block.text || '').trim();
+      const pageNo = Number(block.pageNo) || 1;
+      const order = Number(block.order || block.orderOnPage || index + 1) || index + 1;
+      const out = {
+        id: block.id || ('conte-b' + pad(index + 1, 4)),
+        sourceBlockId: block.id || '',
+        sourceReviewItemId: block.reviewItemId || '',
+        sourceDocumentId: block.sourceDocumentId || '',
+        sourceDocumentTitle: doc && (doc.title || doc.id) || '',
+        sourceFileName: doc && doc.importedFileName || block.sourceFileName || '',
+        pageNo,
+        order,
+        orderOnPage: Number(block.orderOnPage || order) || order,
+        globalOrder: Number(block.globalOrder || order) || order,
+        type: conteType,
+        sourceType: block.type || '',
+        zone: 'body',
+        text,
+        rawText,
+        normalizedText: norm(text),
+        currentScene: block.currentScene || '',
+        locationName: block.locationName || '',
+        timeOfDay: block.timeOfDay || '',
+        scenePart: block.scenePart || '',
+        assignableToCut: true,
+        assignDefault: conteExportAssignDefault(conteType),
+        meta: conteExportBlockMeta(block)
+      };
+      if (conteExportIsDialogueType(conteType)) {
+        out.speaker = block.speaker || block.characterName || '';
+        out.speakerNames = Array.isArray(block.speakerNames) ? block.speakerNames.slice() : splitDialogSpeakerNames(out.speaker);
+        out.modifier = block.modifier || '';
+        out.modifierRaw = block.modifierRaw || '';
+        out.dialogMode = block.dialogMode || (conteType === 'monologue' ? 'monologue' : (conteType === 'narration' ? 'narration' : ''));
+        out.characterName = block.characterName || out.speaker || '';
+        out.openQuote = block.openQuote || '';
+        out.closeQuote = block.closeQuote || '';
+        if (block.characterGender || block.characterAge) {
+          out.characterProfileHint = {
+            gender: block.characterGender || '',
+            age: block.characterAge || ''
+          };
+        }
+      }
+      return out;
+    }
+
+    function conteMergeSourceRefs(current, refs) {
+      return uniq((current || []).concat(refs || []).map(ref => String(ref || '')).filter(Boolean));
+    }
+
+    function conteMergePages(current, pages) {
+      return uniq((current || []).concat(pages || []).map(page => Number(page)).filter(page => Number.isFinite(page) && page > 0))
+        .sort((a, b) => a - b);
+    }
+
+    function conteMergeNamed(map, name, patch, shape) {
+      const clean = String(name || '').trim();
+      if (!clean) return null;
+      const key = clean;
+      if (!map.has(key)) {
+        const seed = { name: clean, aliases: [] };
+        shape.scalars.forEach((field) => { seed[field] = ''; });
+        seed.sourceRefs = [];
+        seed.pages = [];
+        shape.lists.forEach((field) => { seed[field] = []; });
+        seed[shape.counter] = 0;
+        seed.confidence = 0;
+        map.set(key, seed);
+      }
+      const item = map.get(key);
+      patch = patch || {};
+      item.aliases = uniq((item.aliases || []).concat(patch.aliases || []).filter(alias => alias && alias !== item.name));
+      shape.scalars.forEach((field) => { if (!item[field] && patch[field]) item[field] = patch[field]; });
+      item.sourceRefs = conteMergeSourceRefs(item.sourceRefs, patch.sourceRefs || []);
+      item.pages = conteMergePages(item.pages, patch.pages || []);
+      shape.lists.forEach((field) => { item[field] = uniq((item[field] || []).concat(patch[field] || []).filter(Boolean)); });
+      item[shape.counter] += Number(patch[shape.counter] || 0);
+      item.confidence = Math.max(Number(item.confidence) || 0, Number(patch.confidence) || 0);
+      return item;
+    }
+
+    const CONTE_CHARACTER_SHAPE = { scalars: ['gender', 'age', 'sourceDocumentId', 'scope', 'status', 'authority'], lists: [], counter: 'dialogCount' };
+
+    const CONTE_PLACE_SHAPE = { scalars: ['sourceDocumentId', 'scope', 'status', 'authority'], lists: ['timeOfDayCandidates'], counter: 'sceneCount' };
+
+    function conteMergeCharacter(map, name, patch) {
+      return conteMergeNamed(map, name, patch, CONTE_CHARACTER_SHAPE);
+    }
+
+    function conteExportCharacters(project, blocks) {
+      const map = new Map();
+      (project.entities || []).filter(e => e.type === 'character' && !entityExcludedFromMaterials(e)).forEach((entity) => {
+        conteMergeCharacter(map, entity.name, {
+          aliases: entity.aliases || [],
+          gender: entity.gender || '',
+          age: entity.age || '',
+          sourceDocumentId: entity.sourceDocumentId || '',
+          scope: entity.scope || '',
+          status: entity.status || '',
+          authority: entity.authority || '',
+          sourceRefs: entity.sourceRefs || [],
+          confidence: entity.confidence || 0
+        });
+      });
+      (project.sourceBlocks || []).filter(block => block.type === 'cast_entry').forEach((block) => {
+        const profile = block.characterProfile || {};
+        conteMergeCharacter(map, block.characterName || profile.name, {
+          gender: block.characterGender || profile.gender || '',
+          age: block.characterAge || profile.age || '',
+          sourceDocumentId: block.sourceDocumentId || '',
+          sourceRefs: [block.id],
+          pages: [block.pageNo],
+          confidence: block.meta && block.meta.confidence || SOURCE_REVIEW_BLOCK_CONFIDENCE.cast_entry
+        });
+      });
+      (blocks || []).forEach((block) => {
+        if (!conteExportIsDialogueType(block.type)) return;
+        const names = uniq((block.speakerNames && block.speakerNames.length ? block.speakerNames : [block.characterName || block.speaker || '']).map(norm).filter(Boolean));
+        names.forEach((name) => {
+          conteMergeCharacter(map, name, {
+            gender: names.length === 1 && block.characterProfileHint && block.characterProfileHint.gender || '',
+            age: names.length === 1 && block.characterProfileHint && block.characterProfileHint.age || '',
+            sourceDocumentId: block.sourceDocumentId || '',
+            sourceRefs: [block.sourceBlockId || block.id],
+            pages: [block.pageNo],
+            dialogCount: 1,
+            confidence: block.meta && block.meta.confidence || 0
+          });
+        });
+      });
+      return Array.from(map.values())
+        .filter(item => item.name)
+        .map((item) => {
+          const profileHint = {};
+          if (item.gender) profileHint.gender = item.gender;
+          if (item.age) profileHint.age = item.age;
+          return Object.assign({}, item, { profileHint });
+        })
+        .sort((a, b) => (b.dialogCount - a.dialogCount) || a.name.localeCompare(b.name));
+    }
+
+    function conteMergePlace(map, name, patch) {
+      return conteMergeNamed(map, name, patch, CONTE_PLACE_SHAPE);
+    }
+
+    function conteExportPlaces(project, blocks) {
+      const map = new Map();
+      (project.entities || []).filter(e => e.type === 'place' && !entityExcludedFromMaterials(e)).forEach((entity) => {
+        conteMergePlace(map, entity.name, {
+          aliases: entity.aliases || [],
+          sourceDocumentId: entity.sourceDocumentId || '',
+          scope: entity.scope || '',
+          status: entity.status || '',
+          authority: entity.authority || '',
+          sourceRefs: entity.sourceRefs || [],
+          confidence: entity.confidence || 0
+        });
+      });
+      (blocks || []).forEach((block) => {
+        if (!block.locationName) return;
+        conteMergePlace(map, block.locationName, {
+          sourceDocumentId: block.sourceDocumentId || '',
+          sourceRefs: [block.sourceBlockId || block.id],
+          pages: [block.pageNo],
+          timeOfDayCandidates: block.timeOfDay ? [block.timeOfDay] : [],
+          sceneCount: block.type === 'scene_heading' ? 1 : 0,
+          confidence: block.meta && block.meta.confidence || 0
+        });
+      });
+      return Array.from(map.values())
+        .filter(item => item.name)
+        .sort((a, b) => (b.sceneCount - a.sceneCount) || a.name.localeCompare(b.name));
+    }
+
+    function conteExportDocuments(project, blocks) {
+      const counts = {};
+      (blocks || []).forEach((block) => {
+        const id = block.sourceDocumentId || '';
+        counts[id] = (counts[id] || 0) + 1;
+      });
+      return (project.documents || [])
+        .filter(doc => doc.documentKind === 'episode_script')
+        .map((doc) => ({
+          id: doc.id || '',
+          title: doc.title || '',
+          kind: doc.documentKind || '',
+          episode: doc.episode || '',
+          importedFileName: doc.importedFileName || '',
+          draftSourceType: doc.draftSourceType || '',
+          sourceStatus: doc.sourceStatus || '',
+          exportedBlockCount: counts[doc.id] || 0
+        }));
+    }
+
+    function conteExportSkippedBlockSummary(project, exportedBlocks) {
+      const exported = new Set((exportedBlocks || []).map(block => block.sourceBlockId || block.id));
+      const summary = {};
+      (project.sourceBlocks || []).forEach((block) => {
+        if (exported.has(block.id)) return;
+        const key = (block.type || 'unknown') + '/' + (block.zone || 'unknown');
+        summary[key] = (summary[key] || 0) + 1;
+      });
+      return summary;
+    }
+
+    // host.documentOrder: Map of document id -> rank in the host's document tree. host.generatorName: who built it.
+    function buildConteJsonPackage(project, host) {
+      const generatedAt = nowIso();
+      const scriptDocumentIds = new Set((project.documents || [])
+        .filter(doc => doc.documentKind === 'episode_script').map(doc => doc.id));
+      const sourceBlocks = conteExportSortedBlocks(project, host.documentOrder).filter(block => scriptDocumentIds.has(block.sourceDocumentId));
+      const blocks = [];
+      sourceBlocks.forEach((block, index) => {
+        const exported = conteExportBlock(block, index, project);
+        if (exported) blocks.push(exported);
+      });
+      return {
+        format: 'scenario_to_conte_package',
+        schemaVersion: 1,
+        generator: {
+          name: host.generatorName || 'scenario-core',
+          generatedAt,
+          app: 'scenario_material_control_layer'
+        },
+        project: {
+          title: conteExportProjectTitle(project),
+          episode: project.project && project.project.episode || '',
+          language: project.project && project.project.language || '',
+          activeDocumentId: project.activeDocumentId || ''
+        },
+        documents: conteExportDocuments(project, blocks),
+        blocks,
+        characters: conteExportCharacters(project, blocks),
+        places: conteExportPlaces(project, blocks),
+        diagnostics: {
+          sourceBlockCount: sourceBlocks.length,
+          exportedBlockCount: blocks.length,
+          skippedBlockCount: Math.max(0, sourceBlocks.length - blocks.length),
+          skippedBlockSummary: conteExportSkippedBlockSummary(project, blocks),
+          omittedByDesign: [
+            'material_cards',
+            'setting_claims',
+            'revision_notes',
+            'pdf_overlay_rects',
+            'pdf_page_spans',
+            'pdf_text_items',
+            'source_review_raw_dump',
+            'voicevox_profiles'
+          ]
+        }
+      };
+    }
+
+    // File -> conte package with no screen: the entry another app (MoArt) calls. One document, read as is.
+    // readsAsScript false means the reading found no script shape (plot, outline); the host decides what to do.
+    async function buildContePackageFromFile(file, host) {
+      const result = await readDocumentFileSelfContained(file);
+      const doc = { id: 'doc-001', title: '', episode: '', documentKind: 'episode_script', versions: [], qualityGate: {} };
+      const project = {
+        project: { title: '', episode: '', language: 'ja-ko-mixed' },
+        activeDocumentId: doc.id,
+        documents: [doc],
+        sourceBlocks: [],
+        entities: [],
+        settingClaims: [],
+        revisionNotes: []
+      };
+      const reviewBlocks = applyImportedSourceToDocument(doc, result, file.name);
+      const readsAsScript = blocksReadAsScript(reviewBlocks);
+      project.sourceBlocks = finalizeImportedBlocks(reviewBlocks, doc);
+      const meta = extractProjectMeta(project.sourceBlocks);
+      doc.title = meta.title || String(file.name || '').replace(/\.[^.]+$/, '') || 'untitled';
+      doc.episode = String(meta.episode || '').replace(/[^0-9]/g, '') || meta.episode || '';
+      doc.sourceStatus = 'confirmed';
+      project.project.title = doc.title;
+      project.project.episode = doc.episode;
+      extractEntities(project, host && host.dictionaryEntries);
+      return {
+        readsAsScript,
+        warning: result.warning || '',
+        package: buildConteJsonPackage(project, { generatorName: host && host.generatorName, documentOrder: new Map([[doc.id, 0]]) })
+      };
+    }
+
     // Source: src/reader.js
     function docxReaderBlockKind(block) {
       if (block.type === 'end_marker' || block.zone === 'body_end') return 'end';
@@ -13237,7 +13961,7 @@
 
     // Source: src/app.js
     'use strict';
-    const APP_VERSION = 'v277';
+    const APP_VERSION = 'v279';
     const APP_BUILD_DATE = '2026-12-12';
     const APP_NAME = 'scenario-tool';
 
@@ -15002,10 +15726,6 @@
         || authorityRank(entity.authority || 'inferred') >= authorityRank('soft'));
     }
 
-    function entityExcludedFromMaterials(entity) {
-      return Boolean(entity && entity.excludedFromMaterials);
-    }
-
     // 'unclassified' 엔티티는 새로 만들지 않지만 기존 저장 파일에 남아 있다.
     function entityVisibleInActiveDocument(entity, project) {
       const p = project || state.project;
@@ -15035,17 +15755,6 @@
       if (!workspaceReady()) return false;
       if (state.activeMiddleTab === 'commonMaterials') return true;
       return documentWorkUnlocked();
-    }
-
-    function syncEntityScopeTags(entity) {
-      entity.tags = uniq((entity.tags || []).filter(tag => tag !== 'scope:project' && tag !== 'scope:document').concat(entity.scope === 'project' ? ['scope:project'] : ['scope:document']));
-    }
-
-    function setEntityScope(entity, scope, documentId) {
-      if (!entity) return;
-      entity.scope = scope === 'project' ? 'project' : 'document';
-      entity.sourceDocumentId = entity.scope === 'project' ? 'project-common' : (documentId || activeDocument().id);
-      syncEntityScopeTags(entity);
     }
 
     function documentWorkUnlocked(doc) {
@@ -15531,7 +16240,7 @@
       state.project = project;
       if (versionMode === 'new') createNewDocumentVersionSnapshot(doc, { label: nextDocumentVersionLabel(doc), force: true });
       else saveActiveDocumentVersionSnapshot(doc);
-      extractEntities(project);
+      extractEntities(project, activeUserDictionaryEntries(state.settings.userDictionary));
       linkBlocksToExtractedEntities(project);
       project.audit.push({ at: nowIso(), action: 'parse_and_extract', parser: parsed.parserName || 'self_contained', documentId: doc.id, blockCount: importedBlocks.length, entityCount: project.entities.length });
       state.project = ensureProjectShape(project);
@@ -15675,263 +16384,6 @@
       count.textContent = current + '/' + total;
     }
 
-    function extractProjectMeta(blocks) {
-      const meta = { title: '', episode: '' };
-      for (const b of blocks) {
-        if (!meta.title && b.type === 'front_title') meta.title = b.text;
-        if (!meta.episode && b.type === 'front_episode') meta.episode = b.text;
-      }
-      return meta;
-    }
-
-    function makeEntity(name, type, sourceBlockId, confidence, status) {
-      return {
-        id: seededId(type.slice(0, 4), name),
-        type,
-        name: norm(name),
-        aliases: [],
-        gender: '',
-        age: '',
-        profile: {},
-        summary: '',
-        status,
-        authority: 'inferred',
-        scope: 'document',
-        sourceDocumentId: '',
-        sourceRefs: sourceBlockId ? [sourceBlockId] : [],
-        tags: [],
-        fixedFactIds: [],
-        revisionNoteIds: [],
-        confidence
-      };
-    }
-
-    function authorityRank(authority) {
-      return ({ inferred: 0, draft: 1, soft: 2, hard: 3 })[authority] || 0;
-    }
-
-    function promoteEntity(entity, status, authority, tags) {
-      if (!entity) return null;
-      if (status) {
-        if (!entity.status || entity.status === 'candidate' || status === 'confirmed') entity.status = status;
-        else if (entity.status !== 'confirmed' && status === 'observed') entity.status = status;
-      }
-      if (authority && authorityRank(authority) > authorityRank(entity.authority || 'inferred')) entity.authority = authority;
-      if (tags && tags.length) entity.tags = uniq((entity.tags || []).concat(tags));
-      return entity;
-    }
-
-    function upsertEntity(project, name, type, sourceBlockId, confidence, status, options) {
-      const clean = options && options.literalName ? norm(name) : normalizeEntityName(name, type);
-      if (!clean) return null;
-      const id = seededId(type.slice(0, 4), clean);
-      let entity = project.entities.find(e => e.id === id || e.name === clean || (e.aliases || []).includes(clean));
-      if (!entity) {
-        entity = makeEntity(clean, type, sourceBlockId, confidence, status);
-        const block = sourceBlockId ? (project.sourceBlocks || []).find(b => b.id === sourceBlockId) : null;
-        setEntityScope(entity, block && block.sourceDocumentId === 'project-common' ? 'project' : 'document', block && block.sourceDocumentId || project.activeDocumentId);
-        project.entities.push(entity);
-      } else if (sourceBlockId && entity.sourceRefs.indexOf(sourceBlockId) < 0) {
-        entity.sourceRefs.push(sourceBlockId);
-        entity.confidence = Math.max(entity.confidence || 0, confidence || 0);
-        if (!entity.sourceDocumentId) {
-          const block = (project.sourceBlocks || []).find(b => b.id === sourceBlockId);
-          setEntityScope(entity, block && block.sourceDocumentId === 'project-common' ? 'project' : (entity.scope || 'document'), block && block.sourceDocumentId || project.activeDocumentId);
-        }
-      }
-      promoteEntity(entity, status);
-      return entity;
-    }
-
-    function isLikelyInlineCharacterName(name) {
-      const clean = normalizeEntityName(name, 'character');
-      if (!clean || charLen(clean) < 2 || charLen(clean) > 12) return false;
-      if (/^(コンテ|シーン|カット|ページ|アップ|ロング|モブ|セリフ|オフ|ナレーション|テロップ|ＢＧＭ|BGM|ＳＥ|SE)$/i.test(clean)) return false;
-      if (/([ァ-ヴー])\1{2,}/.test(clean)) return false;
-      return /^[ァ-ヴー・]+$/.test(clean);
-    }
-
-    function collectInlineCharacterMentions(project) {
-      const stats = new Map();
-      (project.sourceBlocks || []).forEach((block) => {
-        const text = String(block.text || block.rawText || '');
-        if (!text) return;
-        const title = block.type === 'front_title';
-        const body = block.zone === 'body';
-        if (!title && !body) return;
-        Array.from(text.matchAll(/[ァ-ヴー]{2,12}/g)).forEach((match) => {
-          const name = normalizeEntityName(match[0], 'character');
-          if (!isLikelyInlineCharacterName(name)) return;
-          const item = stats.get(name) || { title: 0, body: 0, refs: [] };
-          if (title) item.title += 1;
-          if (body) item.body += 1;
-          item.refs = uniq(item.refs.concat(block.id));
-          stats.set(name, item);
-        });
-      });
-      const confirmedCharacters = (project.entities || []).filter(e => e.type === 'character' && e.status === 'confirmed' && e.name);
-      stats.forEach((item, name) => {
-        const knownCharacter = confirmedCharacters.some(e => e.name === name || name.includes(e.name));
-        if (confirmedCharacters.some(e => e.name !== name && e.name.includes(name))) return;
-        if (!item.title && !knownCharacter) return;
-        if (item.body < 1) return;
-        const entity = upsertEntity(project, name, 'character', item.refs[0], 0.64, 'observed');
-        if (!entity) return;
-        item.refs.slice(1, 8).forEach(ref => { entity.sourceRefs = uniq((entity.sourceRefs || []).concat(ref)); });
-        promoteEntity(entity, 'observed', 'inferred', ['source:inline-mention']);
-      });
-    }
-
-    function dialogSpeakerNamesForBlock(block) {
-      if (!block) return [];
-      const names = Array.isArray(block.speakerNames) && block.speakerNames.length
-        ? block.speakerNames
-        : splitDialogSpeakerNames(block.speaker || block.characterName || '');
-      return uniq(names.map(name => normalizeEntityName(name, 'character') || normalizeSpeakerName(name)).filter(Boolean));
-    }
-
-    const ORG_NAME_SUFFIX_ALT = '研究センター|研究所|評議会|会社|省|庁|局|課|社|ラボ';
-    const ORG_NAME_SUFFIX_RE = new RegExp('(?:' + ORG_NAME_SUFFIX_ALT + ')$', 'u');
-    const ORG_FORM_WORDS = ['株式会社', '有限会社', '合同会社', '民間軍事会社'];
-    function isPlausibleOrganizationName(name) {
-      const clean = norm(name);
-      if (!clean || ORG_FORM_WORDS.includes(clean)) return false;
-      const suffix = clean.match(ORG_NAME_SUFFIX_RE);
-      if (!suffix) return true;
-      return charLen(clean.slice(0, clean.length - suffix[0].length)) >= 2;
-    }
-
-    function extractEntities(project) {
-      const orgRegex = new RegExp('(民間軍事会社|[一-龠々ァ-ヴーA-Za-z0-9・]+(?:' + ORG_NAME_SUFFIX_ALT + '))', 'g');
-      const dictionaryEntries = activeUserDictionaryEntries(state.settings.userDictionary);
-      const dialogSpeakers = uniq((project.sourceBlocks || []).flatMap(b => dialogSpeakerNamesForBlock(b)).filter(Boolean));
-      let previousSceneLocation = '';
-      project.sourceBlocks.forEach((b, blockIndex) => {
-        if (b.type === 'cast_entry') {
-          const castMetas = extractCastMetas(b.text || '');
-          const fromFront = b.meta && (b.meta.evidence || []).includes('front cast');
-          castMetas.forEach((meta, index) => {
-            const matchedSpeaker = fromFront ? matchedDialogSpeakerForCandidate(meta.name, dialogSpeakers) : '';
-            const confidence = matchedSpeaker ? 0.98 : (index === 0 ? 0.92 : 0.78);
-            const entity = upsertEntity(project, meta.name, 'character', b.id, confidence, 'confirmed');
-            applyCharacterProfileToEntity(entity, meta.profile || meta);
-            if (entity && b.characterGender && !entity.gender) applyCharacterProfileToEntity(entity, { gender: b.characterGender, age: b.characterAge });
-            promoteEntity(entity, 'confirmed', matchedSpeaker ? 'soft' : (fromFront ? 'draft' : 'soft'), [matchedSpeaker ? 'source:front-dialog-match' : (fromFront ? 'source:front-matter' : 'source:cast-list')]);
-            if (matchedSpeaker && entity && matchedSpeaker !== entity.name) entity.aliases = uniq((entity.aliases || []).concat(matchedSpeaker));
-            addCharacterAliasesFromCastLine(entity, b.text || '');
-            const description = meta.description || (index === 0 ? frontCharacterDescription(project, b, blockIndex) : '');
-            if (entity && description) {
-              const claim = addClaim(project, entity, 'confirmed_fact', '確認事項: ' + description, fromFront ? 'draft' : 'soft', [b.id]);
-              if (claim) entity.fixedFactIds = uniq((entity.fixedFactIds || []).concat(claim.id));
-            }
-          });
-        }
-        if (b.type === 'cast_note') return;
-        if ((b.characterName && b.type !== 'cast_entry') || b.speaker) {
-          const fromDialog = Boolean(b.speaker || b.type === 'dialog' || b.type === 'monologue' || b.type === 'narration');
-          const speakerNames = fromDialog ? dialogSpeakerNamesForBlock(b) : [normalizeEntityName(b.characterName || '', 'character')].filter(Boolean);
-          speakerNames.forEach((speakerName) => {
-            const frontMatched = matchedFrontCandidateForSpeaker(speakerName, project.sourceBlocks);
-            const entity = upsertEntity(project, frontMatched || speakerName, 'character', b.id, frontMatched ? 0.98 : (fromDialog ? 0.94 : 0.88), fromDialog ? 'confirmed' : 'candidate');
-            if (frontMatched && entity && speakerName !== entity.name) entity.aliases = uniq((entity.aliases || []).concat(speakerName));
-            if (fromDialog) promoteEntity(entity, 'confirmed', frontMatched ? 'soft' : 'draft', [frontMatched ? 'source:front-dialog-match' : 'source:dialog']);
-          });
-        }
-        if (b.locationName) {
-          const fromScene = b.type === 'scene_heading';
-          const entity = upsertEntity(project, b.locationName, 'place', b.id, fromScene ? 0.94 : 0.72, fromScene ? 'confirmed' : 'candidate');
-          if (fromScene) promoteEntity(entity, 'confirmed', 'draft', ['source:scene']);
-          if (entity && b.timeOfDay) promoteEntity(entity, '', '', ['time:' + b.timeOfDay]);
-        }
-        if (b.type === 'scene_heading') {
-          extractPlaceCandidates(b.text || '', previousSceneLocation).forEach((place, index) => {
-            const entity = upsertEntity(project, place, 'place', b.id, index === 0 ? 0.94 : 0.86, 'confirmed');
-            promoteEntity(entity, 'confirmed', 'draft', ['source:scene']);
-            if (entity && b.timeOfDay) promoteEntity(entity, '', '', ['time:' + b.timeOfDay]);
-          });
-          if (b.locationName) previousSceneLocation = b.locationName;
-        }
-        const text = b.text || '';
-        Array.from(text.matchAll(orgRegex))
-          .filter(m => isPlausibleOrganizationName(m[1]))
-          .forEach(m => upsertEntity(project, m[1], 'organization', b.id, 0.70, 'candidate'));
-        dictionaryEntries.forEach(entry => {
-          if (text.includes(entry.term)) upsertEntity(project, entry.term, entry.type, b.id, 0.72, 'observed', { literalName: true });
-        });
-      });
-
-      attachCastNotesToCharacters(project);
-      collectInlineCharacterMentions(project);
-      project.entities.sort((a, b) => String(a.type).localeCompare(String(b.type)) || String(a.name).localeCompare(String(b.name)));
-    }
-
-    function matchedDialogSpeakerForCandidate(candidateName, speakers) {
-      const candidate = normalizeEntityName(candidateName, 'character');
-      return (speakers || []).find(speaker => characterNamesLikelySame(candidate, speaker)) || '';
-    }
-
-    function matchedFrontCandidateForSpeaker(speakerName, blocks) {
-      const speaker = normalizeEntityName(speakerName, 'character');
-      if (!speaker) return '';
-      const candidates = (blocks || [])
-        .filter(b => b.type === 'cast_entry' && b.meta && (b.meta.evidence || []).includes('front cast'))
-        .map(b => normalizeEntityName(b.characterName || extractCastNames(b.text || '')[0] || b.text || '', 'character'))
-        .filter(Boolean);
-      return candidates.find(candidate => characterNamesLikelySame(candidate, speaker)) || '';
-    }
-
-    function characterNamesLikelySame(candidate, speaker) {
-      const a = normalizeEntityName(candidate, 'character');
-      const b = normalizeEntityName(speaker, 'character');
-      if (!a || !b) return false;
-      if (a === b) return true;
-      if (charLen(a) < 2 || charLen(b) < 2) return false;
-      return a.endsWith(b) || a.startsWith(b + '・') || a.startsWith(b + ' ') || a.includes('（' + b + '）') || a.includes('(' + b + ')');
-    }
-
-    function addCharacterAliasesFromCastLine(entity, text) {
-      if (!entity) return entity;
-      const aliases = extractCharacterAliases(text, entity.name);
-      if (aliases.length) entity.aliases = uniq((entity.aliases || []).concat(aliases).filter(alias => alias !== entity.name));
-      return entity;
-    }
-
-    function extractCharacterAliases(text, primaryName) {
-      const aliases = [];
-      const raw = String(text || '');
-      Array.from(raw.matchAll(/[（(]([^）)]+)[）)]/g)).forEach((match) => {
-        String(match[1] || '').split(/[、，／/・\s]+/).forEach((part) => {
-          const alias = normalizeEntityName(part, 'character');
-          if (alias && alias !== primaryName) aliases.push(alias);
-        });
-      });
-      return uniq(aliases);
-    }
-
-    function removeCharacterProfileFragments(value) {
-      return norm(value)
-        .replace(/(?:男性|女性|男子|女子|性別不明|不詳|その他|中性|無性|両性)/g, '')
-        .replace(/[（(]\s*(?:男|女|男性|女性|[0-9０-９〇零一二三四五六七八九十百]{1,3})\s*[）)]/g, '')
-        .replace(/[0-9０-９〇零一二三四五六七八九十百]{1,3}\s*(?:代|歳|才)/g, '')
-        .replace(/^[\s、，。・：:]+|[\s、，。・：:]+$/g, '')
-        .trim();
-    }
-
-    function applyCharacterProfileToEntity(entity, profile) {
-      if (!entity || entity.type !== 'character' || !profile) return entity;
-      if (profile.gender) entity.gender = profile.gender;
-      if (profile.age) entity.age = profile.age;
-      entity.profile = Object.assign({}, entity.profile || {}, {
-        gender: entity.gender || '',
-        age: entity.age || ''
-      });
-      const profileTags = characterProfileTags(entity.profile);
-      if (profileTags.length) {
-        entity.tags = uniq((entity.tags || []).filter(tag => !/^gender:|^age:/.test(tag)).concat(profileTags));
-      }
-      return entity;
-    }
-
     function genderLabel(gender) {
       if (gender === 'male') return '男性';
       if (gender === 'female') return '女性';
@@ -15961,104 +16413,6 @@
       if (gender) chips.push(`<span class="chip gender-${esc(gender)}">${esc(genderMark(gender) + genderLabel(gender))}</span>`);
       if (age) chips.push(`<span class="chip age">${esc(age)}</span>`);
       return chips.join('');
-    }
-
-    function extractCastMetas(text) {
-      const raw = norm(text)
-        .replace(CAST_SECTION_HEAD_RE, '')
-        .replace(SCENE_MARKER_TRIM_RE, '')
-        .replace(/^[：:]/, '')
-        .trim();
-      const names = extractCastNames(text);
-      return names.map((name, index) => {
-        const profile = parseCharacterProfileFromCastText(text, name);
-        let description = index === 0 ? raw
-          .replace(new RegExp('^' + escapeRegExp(name)), '')
-          .replace(/^[（(][0-9０-９?？一二三四五六七八九十]{1,4}[）)]/, '')
-          .replace(/^[①-⑳\s：:、，・\-]+/, '')
-          .trim() : '';
-        description = removeCharacterProfileFragments(description);
-        if (description === name || description.length > 120) description = '';
-        return { name, description, gender: profile.gender, age: profile.age, profile };
-      });
-    }
-
-    function isFrontCharacterInfoLine(text) {
-      const raw = norm(text);
-      if (!raw || charLen(raw) < 3 || charLen(raw) > 120) return false;
-      if (isCastSectionLine(raw) || isSceneHeading(raw) || isSectionMarkerLine(raw) || parseDialog(raw) || isRevisionLine(raw)) return false;
-      if (isFrontMatterMetaLine(raw)) return false;
-      return /[。！？、，]|主人公|貴族|軍人|故人|隊長|老人|若者|研究者|旅人|リーダー|巫女|護衛|男性|女性/.test(raw);
-    }
-
-    function frontCharacterDescription(project, block, blockIndex) {
-      if (!block || block.type !== 'cast_entry') return '';
-      const evidence = block.meta && block.meta.evidence || [];
-      const fromFront = evidence.includes('front cast') || block.zone === 'front_matter' || block.zone === 'cast_list';
-      if (!fromFront) return '';
-      const next = (project.sourceBlocks || [])[blockIndex + 1];
-      if (!next || next.pageNo !== block.pageNo || next.type === 'cast_entry' || next.zone === 'body') return '';
-      const text = norm(next.text || next.rawText || '');
-      return isFrontCharacterInfoLine(text) ? text : '';
-    }
-
-    function attachCastNotesToCharacters(project) {
-      let lastEntity = null;
-      (project.sourceBlocks || []).forEach((block) => {
-        if (block.type === 'cast_entry') {
-          const name = extractCastNames(block.text || '')[0] || block.characterName || '';
-          lastEntity = name ? upsertEntity(project, name, 'character', block.id, 0.9, 'confirmed') : null;
-          if (lastEntity) {
-            applyCharacterProfileToEntity(lastEntity, parseCharacterProfileFromCastText(block.text || '', name));
-            promoteEntity(lastEntity, 'confirmed', block.zone === 'cast_list' ? 'soft' : 'draft', ['source:cast-list']);
-          }
-          return;
-        }
-        if (!lastEntity || block.type !== 'cast_note') return;
-        const text = norm(block.text || block.rawText || '');
-        if (!isFrontCharacterInfoLine(text) && !isCastDescriptionLine(text)) return;
-        const claim = addClaim(project, lastEntity, 'confirmed_fact', '確認事項: ' + text, 'soft', [block.id]);
-        if (claim) {
-          lastEntity.fixedFactIds = uniq((lastEntity.fixedFactIds || []).concat(claim.id));
-          lastEntity.sourceRefs = uniq((lastEntity.sourceRefs || []).concat(block.id));
-        }
-      });
-    }
-
-    // In Japanese screenplays 「同・…」 means "same place as the previous scene" and is not a place name.
-    function extractPlaceCandidates(text, previousLocation) {
-      const previous = norm(previousLocation || '');
-      const candidates = [];
-      expandSceneHeadingRuns(text).forEach((part) => {
-        const meta = parseSceneMeta(part, previous);
-        if (meta.locationName) candidates.push(meta.locationName);
-      });
-      if (isPartLabelLine(text) || isSectionLabel(cleanPlaceName(text))) return candidates;
-      const raw = resolveRelativeLocationName(cleanPlaceName(text), previous);
-      if (raw && !isLikelyNonPlaceName(raw)) candidates.push(raw);
-      String(raw || text || '').split(new RegExp('[' + SCENE_MARKER_CHARS + '／/]')).forEach((part) => {
-        const place = resolveRelativeLocationName(cleanPlaceName(part), previous);
-        if (place && !isLikelyNonPlaceName(place)) candidates.push(place);
-      });
-      return uniq(candidates).filter(place => charLen(place) >= 2 && charLen(place) <= 60);
-    }
-
-    function addClaim(project, targetEntity, claimType, text, authority, evidence) {
-      if (!targetEntity || !text) return null;
-      const id = seededId('claim', targetEntity.id + text);
-      if (project.settingClaims.some(c => c.id === id)) return null;
-      const claim = {
-        id,
-        targetId: targetEntity.id,
-        claimType,
-        text,
-        authority: authority || 'inferred',
-        evidence: evidence || [],
-        scope: targetEntity.scope || 'document',
-        sourceDocumentId: targetEntity.sourceDocumentId || ''
-      };
-      project.settingClaims.push(claim);
-      return claim;
     }
 
     function documentKindLabel(value) {
@@ -17180,7 +17534,7 @@
       tempProject.entities = [];
       tempProject.settingClaims = [];
       tempProject.revisionNotes = [];
-      extractEntities(tempProject);
+      extractEntities(tempProject, activeUserDictionaryEntries(state.settings.userDictionary));
       const excluded = new Set(draft && draft.materialExcludedKeys || []);
       const cardsByKey = new Map();
       (tempProject.entities || []).filter(e => ENTITY_TYPES.includes(e.type)).forEach((entity) => {
@@ -21627,13 +21981,6 @@
       return lines.join('\n');
     }
 
-    function conteExportProjectTitle(project) {
-      const p = project || {};
-      const meta = p.project || {};
-      const workspace = p.workspace || {};
-      return norm(meta.savedProjectTitle || workspace.title || meta.title || 'untitled');
-    }
-
     function conteExportFilenamePart(value) {
       const clean = norm(value || 'untitled')
         .replace(/[\\/:*?"<>|]+/g, '_')
@@ -21656,10 +22003,6 @@
       return parts.join('_') + '.json';
     }
 
-    function conteExportDocumentById(project, id) {
-      return (project && project.documents || []).find(doc => doc.id === id) || null;
-    }
-
     function conteExportDocumentOrderIndex(project) {
       const index = new Map();
       if (!project) return index;
@@ -21671,313 +22014,6 @@
       };
       walk('root');
       return index;
-    }
-
-    function conteExportSortedBlocks(project) {
-      const docOrder = conteExportDocumentOrderIndex(project);
-      const docRank = id => (docOrder.has(id) ? docOrder.get(id) : docOrder.size);
-      return (project && project.sourceBlocks || []).slice().sort((a, b) => {
-        const docA = String(a.sourceDocumentId || '');
-        const docB = String(b.sourceDocumentId || '');
-        if (docA !== docB) return docRank(docA) - docRank(docB) || docA.localeCompare(docB);
-        return (Number(a.pageNo) || 0) - (Number(b.pageNo) || 0)
-          || (Number(a.globalOrder || a.order) || 0) - (Number(b.globalOrder || b.order) || 0);
-      });
-    }
-
-    function conteExportBlockType(block) {
-      const type = block && block.type || '';
-      if (type === 'body_text') return 'action';
-      if (['section_marker', 'scene_heading', 'action', 'dialog', 'narration', 'telop', 'monologue', 'transition', 'sound_cue', 'music_cue'].includes(type)) return type;
-      return '';
-    }
-
-    function conteExportIsDialogueType(type) {
-      return ['dialog', 'narration', 'telop', 'monologue'].includes(type);
-    }
-
-    function conteExportAssignDefault(type) {
-      return conteExportIsDialogueType(type) ? 'dialog' : 'action';
-    }
-
-    function conteExportableSourceBlock(block) {
-      if (!block) return false;
-      const conteType = conteExportBlockType(block);
-      if (!conteType) return false;
-      if (['page_metadata', 'front_matter', 'cast_list', 'body_end'].includes(block.zone)) return false;
-      const text = String(block.text || block.normalizedText || block.rawText || '').trim();
-      if (!text) return false;
-      return block.zone === 'body' || Boolean(block.assignableToCut);
-    }
-
-    const CONTE_META_LIST_LIMIT = 8;
-
-    function conteExportBlockMeta(block) {
-      const meta = block && block.meta || {};
-      const confidence = Number(meta.confidence != null ? meta.confidence : block && block.confidence);
-      return {
-        confidence: Number.isFinite(confidence) ? confidence : 0,
-        evidence: Array.isArray(meta.evidence) ? meta.evidence.slice(0, CONTE_META_LIST_LIMIT) : [],
-        warnings: Array.isArray(meta.warnings) ? meta.warnings.slice(0, CONTE_META_LIST_LIMIT) : []
-      };
-    }
-
-    function conteExportBlock(block, index, project) {
-      if (!conteExportableSourceBlock(block)) return null;
-      const conteType = conteExportBlockType(block);
-      const doc = conteExportDocumentById(project, block.sourceDocumentId);
-      const text = String(block.text || block.normalizedText || block.rawText || '').trim();
-      const rawText = String(block.rawText || block.text || '').trim();
-      const pageNo = Number(block.pageNo) || 1;
-      const order = Number(block.order || block.orderOnPage || index + 1) || index + 1;
-      const out = {
-        id: block.id || ('conte-b' + pad(index + 1, 4)),
-        sourceBlockId: block.id || '',
-        sourceReviewItemId: block.reviewItemId || '',
-        sourceDocumentId: block.sourceDocumentId || '',
-        sourceDocumentTitle: doc && (doc.title || doc.id) || '',
-        sourceFileName: doc && doc.importedFileName || block.sourceFileName || '',
-        pageNo,
-        order,
-        orderOnPage: Number(block.orderOnPage || order) || order,
-        globalOrder: Number(block.globalOrder || order) || order,
-        type: conteType,
-        sourceType: block.type || '',
-        zone: 'body',
-        text,
-        rawText,
-        normalizedText: norm(text),
-        currentScene: block.currentScene || '',
-        locationName: block.locationName || '',
-        timeOfDay: block.timeOfDay || '',
-        scenePart: block.scenePart || '',
-        assignableToCut: true,
-        assignDefault: conteExportAssignDefault(conteType),
-        meta: conteExportBlockMeta(block)
-      };
-      if (conteExportIsDialogueType(conteType)) {
-        out.speaker = block.speaker || block.characterName || '';
-        out.speakerNames = Array.isArray(block.speakerNames) ? block.speakerNames.slice() : splitDialogSpeakerNames(out.speaker);
-        out.modifier = block.modifier || '';
-        out.modifierRaw = block.modifierRaw || '';
-        out.dialogMode = block.dialogMode || (conteType === 'monologue' ? 'monologue' : (conteType === 'narration' ? 'narration' : ''));
-        out.characterName = block.characterName || out.speaker || '';
-        out.openQuote = block.openQuote || '';
-        out.closeQuote = block.closeQuote || '';
-        if (block.characterGender || block.characterAge) {
-          out.characterProfileHint = {
-            gender: block.characterGender || '',
-            age: block.characterAge || ''
-          };
-        }
-      }
-      return out;
-    }
-
-    function conteMergeSourceRefs(current, refs) {
-      return uniq((current || []).concat(refs || []).map(ref => String(ref || '')).filter(Boolean));
-    }
-
-    function conteMergePages(current, pages) {
-      return uniq((current || []).concat(pages || []).map(page => Number(page)).filter(page => Number.isFinite(page) && page > 0))
-        .sort((a, b) => a - b);
-    }
-
-    function conteMergeNamed(map, name, patch, shape) {
-      const clean = String(name || '').trim();
-      if (!clean) return null;
-      const key = clean;
-      if (!map.has(key)) {
-        const seed = { name: clean, aliases: [] };
-        shape.scalars.forEach((field) => { seed[field] = ''; });
-        seed.sourceRefs = [];
-        seed.pages = [];
-        shape.lists.forEach((field) => { seed[field] = []; });
-        seed[shape.counter] = 0;
-        seed.confidence = 0;
-        map.set(key, seed);
-      }
-      const item = map.get(key);
-      patch = patch || {};
-      item.aliases = uniq((item.aliases || []).concat(patch.aliases || []).filter(alias => alias && alias !== item.name));
-      shape.scalars.forEach((field) => { if (!item[field] && patch[field]) item[field] = patch[field]; });
-      item.sourceRefs = conteMergeSourceRefs(item.sourceRefs, patch.sourceRefs || []);
-      item.pages = conteMergePages(item.pages, patch.pages || []);
-      shape.lists.forEach((field) => { item[field] = uniq((item[field] || []).concat(patch[field] || []).filter(Boolean)); });
-      item[shape.counter] += Number(patch[shape.counter] || 0);
-      item.confidence = Math.max(Number(item.confidence) || 0, Number(patch.confidence) || 0);
-      return item;
-    }
-
-    const CONTE_CHARACTER_SHAPE = { scalars: ['gender', 'age', 'sourceDocumentId', 'scope', 'status', 'authority'], lists: [], counter: 'dialogCount' };
-    const CONTE_PLACE_SHAPE = { scalars: ['sourceDocumentId', 'scope', 'status', 'authority'], lists: ['timeOfDayCandidates'], counter: 'sceneCount' };
-
-    function conteMergeCharacter(map, name, patch) {
-      return conteMergeNamed(map, name, patch, CONTE_CHARACTER_SHAPE);
-    }
-
-    function conteExportCharacters(project, blocks) {
-      const map = new Map();
-      (project.entities || []).filter(e => e.type === 'character' && !entityExcludedFromMaterials(e)).forEach((entity) => {
-        conteMergeCharacter(map, entity.name, {
-          aliases: entity.aliases || [],
-          gender: entity.gender || '',
-          age: entity.age || '',
-          sourceDocumentId: entity.sourceDocumentId || '',
-          scope: entity.scope || '',
-          status: entity.status || '',
-          authority: entity.authority || '',
-          sourceRefs: entity.sourceRefs || [],
-          confidence: entity.confidence || 0
-        });
-      });
-      (project.sourceBlocks || []).filter(block => block.type === 'cast_entry').forEach((block) => {
-        const profile = block.characterProfile || {};
-        conteMergeCharacter(map, block.characterName || profile.name, {
-          gender: block.characterGender || profile.gender || '',
-          age: block.characterAge || profile.age || '',
-          sourceDocumentId: block.sourceDocumentId || '',
-          sourceRefs: [block.id],
-          pages: [block.pageNo],
-          confidence: block.meta && block.meta.confidence || SOURCE_REVIEW_BLOCK_CONFIDENCE.cast_entry
-        });
-      });
-      (blocks || []).forEach((block) => {
-        if (!conteExportIsDialogueType(block.type)) return;
-        const names = uniq((block.speakerNames && block.speakerNames.length ? block.speakerNames : [block.characterName || block.speaker || '']).map(norm).filter(Boolean));
-        names.forEach((name) => {
-          conteMergeCharacter(map, name, {
-            gender: names.length === 1 && block.characterProfileHint && block.characterProfileHint.gender || '',
-            age: names.length === 1 && block.characterProfileHint && block.characterProfileHint.age || '',
-            sourceDocumentId: block.sourceDocumentId || '',
-            sourceRefs: [block.sourceBlockId || block.id],
-            pages: [block.pageNo],
-            dialogCount: 1,
-            confidence: block.meta && block.meta.confidence || 0
-          });
-        });
-      });
-      return Array.from(map.values())
-        .filter(item => item.name)
-        .map((item) => {
-          const profileHint = {};
-          if (item.gender) profileHint.gender = item.gender;
-          if (item.age) profileHint.age = item.age;
-          return Object.assign({}, item, { profileHint });
-        })
-        .sort((a, b) => (b.dialogCount - a.dialogCount) || a.name.localeCompare(b.name));
-    }
-
-    function conteMergePlace(map, name, patch) {
-      return conteMergeNamed(map, name, patch, CONTE_PLACE_SHAPE);
-    }
-
-    function conteExportPlaces(project, blocks) {
-      const map = new Map();
-      (project.entities || []).filter(e => e.type === 'place' && !entityExcludedFromMaterials(e)).forEach((entity) => {
-        conteMergePlace(map, entity.name, {
-          aliases: entity.aliases || [],
-          sourceDocumentId: entity.sourceDocumentId || '',
-          scope: entity.scope || '',
-          status: entity.status || '',
-          authority: entity.authority || '',
-          sourceRefs: entity.sourceRefs || [],
-          confidence: entity.confidence || 0
-        });
-      });
-      (blocks || []).forEach((block) => {
-        if (!block.locationName) return;
-        conteMergePlace(map, block.locationName, {
-          sourceDocumentId: block.sourceDocumentId || '',
-          sourceRefs: [block.sourceBlockId || block.id],
-          pages: [block.pageNo],
-          timeOfDayCandidates: block.timeOfDay ? [block.timeOfDay] : [],
-          sceneCount: block.type === 'scene_heading' ? 1 : 0,
-          confidence: block.meta && block.meta.confidence || 0
-        });
-      });
-      return Array.from(map.values())
-        .filter(item => item.name)
-        .sort((a, b) => (b.sceneCount - a.sceneCount) || a.name.localeCompare(b.name));
-    }
-
-    function conteExportDocuments(project, blocks) {
-      const counts = {};
-      (blocks || []).forEach((block) => {
-        const id = block.sourceDocumentId || '';
-        counts[id] = (counts[id] || 0) + 1;
-      });
-      return (project.documents || [])
-        .filter(doc => doc.documentKind === 'episode_script')
-        .map((doc) => ({
-          id: doc.id || '',
-          title: doc.title || '',
-          kind: doc.documentKind || '',
-          episode: doc.episode || '',
-          importedFileName: doc.importedFileName || '',
-          draftSourceType: doc.draftSourceType || '',
-          sourceStatus: doc.sourceStatus || '',
-          exportedBlockCount: counts[doc.id] || 0
-        }));
-    }
-
-    function conteExportSkippedBlockSummary(project, exportedBlocks) {
-      const exported = new Set((exportedBlocks || []).map(block => block.sourceBlockId || block.id));
-      const summary = {};
-      (project.sourceBlocks || []).forEach((block) => {
-        if (exported.has(block.id)) return;
-        const key = (block.type || 'unknown') + '/' + (block.zone || 'unknown');
-        summary[key] = (summary[key] || 0) + 1;
-      });
-      return summary;
-    }
-
-    function buildConteJsonPackage(project) {
-      project = ensureProjectShape(project);
-      const generatedAt = nowIso();
-      const scriptDocumentIds = new Set((project.documents || [])
-        .filter(doc => doc.documentKind === 'episode_script').map(doc => doc.id));
-      const sourceBlocks = conteExportSortedBlocks(project).filter(block => scriptDocumentIds.has(block.sourceDocumentId));
-      const blocks = [];
-      sourceBlocks.forEach((block, index) => {
-        const exported = conteExportBlock(block, index, project);
-        if (exported) blocks.push(exported);
-      });
-      return {
-        format: 'scenario_to_conte_package',
-        schemaVersion: 1,
-        generator: {
-          name: APP_NAME + ' ' + APP_VERSION,
-          generatedAt,
-          app: 'scenario_material_control_layer'
-        },
-        project: {
-          title: conteExportProjectTitle(project),
-          episode: project.project && project.project.episode || '',
-          language: project.project && project.project.language || '',
-          activeDocumentId: project.activeDocumentId || ''
-        },
-        documents: conteExportDocuments(project, blocks),
-        blocks,
-        characters: conteExportCharacters(project, blocks),
-        places: conteExportPlaces(project, blocks),
-        diagnostics: {
-          sourceBlockCount: sourceBlocks.length,
-          exportedBlockCount: blocks.length,
-          skippedBlockCount: Math.max(0, sourceBlocks.length - blocks.length),
-          skippedBlockSummary: conteExportSkippedBlockSummary(project, blocks),
-          omittedByDesign: [
-            'material_cards',
-            'setting_claims',
-            'revision_notes',
-            'pdf_overlay_rects',
-            'pdf_page_spans',
-            'pdf_text_items',
-            'source_review_raw_dump',
-            'voicevox_profiles'
-          ]
-        }
-      };
     }
 
     function downloadBlob(text, filename, type) {
@@ -22179,7 +22215,8 @@
 
     function downloadConteJsonPackage() {
       saveActiveInputToDocument();
-      const pkg = buildConteJsonPackage(state.project);
+      const project = ensureProjectShape(state.project);
+      const pkg = buildConteJsonPackage(project, { generatorName: APP_NAME + ' ' + APP_VERSION, documentOrder: conteExportDocumentOrderIndex(project) });
       downloadBlob(JSON.stringify(pkg, null, 2), conteExportFilename(state.project, pkg.generator.generatedAt), 'application/json;charset=utf-8');
     }
 
