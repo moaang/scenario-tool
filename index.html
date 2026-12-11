@@ -357,7 +357,6 @@
     .stack { display: grid; gap: 10px; }
     .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
     .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
-    .grow { flex: 1 1 auto; min-width: 0; }
     .mono { font-family: var(--mono); }
     .hidden { display: none !important; }
 
@@ -1710,7 +1709,6 @@
     }
     .pill-select.authority-hard { color: #721f18; background: #f9e7e4; border-color: #e9b8b0; }
     .pill-select.authority-soft { color: #684311; background: #fbf0d9; border-color: #e3c58b; }
-    .pill-select.authority-draft { color: #31596c; background: #e8f3f7; border-color: #b8d3df; }
     .material-card-summary { padding: 7px 9px 0; font-size: 11.5px; line-height: 1.55; color: var(--ink); cursor: text; border-radius: 6px; }
     .material-card-summary:hover { background: var(--chip); }
     .material-card-summary.is-empty { cursor: pointer; }
@@ -2966,7 +2964,6 @@
           text: markdown.text,
           markdownSource,
           markdownBlocks: markdown.markdownBlocks,
-          blocks: markdown.parsed.blocks,
           warning: ''
         };
       }
@@ -3451,12 +3448,6 @@
         if (markdownItems.length) {
           items.push(...markdownItems);
           if (markdownItems.some(item => item.type === 'end')) reviewBodyEnded = true;
-          return;
-        }
-        const taggedItems = buildTaggedSourceReviewItems(pageText, page.pageNo, orderRef, profile);
-        if (taggedItems.length) {
-          items.push(...taggedItems);
-          if (taggedItems.some(item => item.type === 'end')) reviewBodyEnded = true;
           return;
         }
         const reviewFrontOpen = pageIndex < reviewBodyStartIndex;
@@ -3951,6 +3942,7 @@
           evidence: [textIsFront ? 'source review front text' : 'source review text']
         }));
       });
+      if (doc && doc.markdownSource) attachMarkdownSourceLines(blocks, items, doc.markdownSource);
       return blocks;
     }
 
@@ -4331,7 +4323,10 @@
             <div class="dictionary-footer"><button type="button" class="primary" data-dictionary-action="save">${esc(t('dictionarySave'))}</button></div>
           </div>`;
         const root = $('modalBody').querySelector('.dictionary-settings');
+        const current = () => root.isConnected && modal.classList.contains('active');
+        let edits = 0, importRequest = 0;
         root.addEventListener('input', event => {
+          edits++;
           const target = event.target;
           if (target.matches('[data-preset-name]')) {
             selected.name = target.value;
@@ -4349,12 +4344,16 @@
         root.querySelector('[data-dictionary-file]').addEventListener('change', async event => {
           const file = event.target.files[0];
           if (!file) return;
+          const request = ++importRequest;
           try {
-            const imported = parseUserDictionaryFile(await file.text());
+            const text = await file.text();
+            if (!current() || request !== importRequest) return;
+            const imported = parseUserDictionaryFile(text);
             draft.presets.push(...imported.presets);
             if (imported.presets.length) selectedId = imported.presets[0].id;
             render();
           } catch (error) {
+            if (!current() || request !== importRequest) return;
             root.querySelector('.dictionary-status').textContent = t('dictionaryImportFailed', { message: error.message });
             event.target.value = '';
           }
@@ -4384,13 +4383,16 @@
               downloadBlob(serializeUserDictionary(button.dataset.dictionaryAction === 'export' ? { presets: [selected] } : draft), 'scenario-user-dictionary.json', 'application/json;charset=utf-8'); return;
             case 'save': {
               button.disabled = true;
-              const previous = state.settings.userDictionary;
-              state.settings.userDictionary = normalizeUserDictionary(draft);
+              const savedEdits = edits;
               try {
-                if (!await putSettingsAutosaveSnapshot('user_dictionary')) throw Error(t('dictionaryStorageUnavailable'));
-                lastAutosaveAt = Date.now(); updateSaveStatus(); closeModal(); toast(t('dictionarySaved'));
+                if (!await putSettingsAutosaveSnapshot('user_dictionary', normalizeUserDictionary(draft))) throw Error(t('dictionaryStorageUnavailable'));
+                lastAutosaveAt = Date.now(); updateSaveStatus();
+                if (!current()) return;
+                if (edits === savedEdits) closeModal();
+                else button.disabled = false;
+                toast(t('dictionarySaved'));
               } catch (error) {
-                state.settings.userDictionary = previous;
+                if (!current()) return;
                 root.querySelector('.dictionary-status').textContent = t('dictionarySaveFailed', { message: error.message });
                 button.disabled = false;
               }
@@ -4436,8 +4438,8 @@
     const CAST_SECTION_MENTION_RE = /登場人物|登場キャラ|キャラクター|CAST|モブキャラクター/;
     const CREDIT_ROLE_RE = new RegExp(CREDIT_ROLE_ALT, 'i');
     const FRONT_MATTER_WORD_ONLY_RE = new RegExp('^(?:' + DRAFT_STATUS_ALT + '|' + CREDIT_ROLE_ALT + ')$', 'i');
-    const APP_VERSION = 'v248';
-    const APP_BUILD_DATE = '2026-11-26';
+    const APP_VERSION = 'v268';
+    const APP_BUILD_DATE = '2026-12-12';
     const APP_NAME = 'scenario-tool';
 
     const AUTHORITY = ['hard', 'soft'];
@@ -4635,18 +4637,9 @@
         deleteTagHint: 'タグを削除',
         versionLabel: '版',
         versionLatest: '最新',
-        versionBase: '比較元',
-        versionTarget: '比較先',
-        versionCompare: '変更点だけ確認',
-        versionCompareTitle: '本文変更点',
-        versionNoDiff: '変更点なし',
         versionUntitled: '未命名版',
         versionInitial: '初稿',
         versionNumbered: '{count}稿',
-        versionAdded: '追加',
-        versionRemoved: '削除',
-        versionChanged: '変更',
-        versionDropHint: 'ここに文書をドロップすると新しい版として追加',
         pdfPreviewNative: 'PDF原本プレビュー',
         pdfPreviewFallback: '抽出テキストプレビュー',
         copyPageDebugText: 'デバッグ用テキストをコピー',
@@ -4947,18 +4940,9 @@
         deleteTagHint: '태그 삭제',
         versionLabel: '버전',
         versionLatest: '최신',
-        versionBase: '비교 원본',
-        versionTarget: '비교 대상',
-        versionCompare: '변경점만 확인',
-        versionCompareTitle: '본문 변경점',
-        versionNoDiff: '변경점 없음',
         versionUntitled: '무제 버전',
         versionInitial: '초고',
         versionNumbered: '{count}고',
-        versionAdded: '추가',
-        versionRemoved: '삭제',
-        versionChanged: '변경',
-        versionDropHint: '여기에 문서를 드롭하면 새 고로 추가',
         pdfPreviewNative: 'PDF 원본 프리뷰',
         pdfPreviewFallback: '추출 텍스트 프리뷰',
         copyPageDebugText: '디버그용 텍스트 복사',
@@ -5258,18 +5242,9 @@
         deleteTagHint: 'Remove tag',
         versionLabel: 'Version',
         versionLatest: 'Latest',
-        versionBase: 'Compare From',
-        versionTarget: 'Compare To',
-        versionCompare: 'Show Changes Only',
-        versionCompareTitle: 'Body Changes',
-        versionNoDiff: 'No changes',
         versionUntitled: 'Untitled Version',
         versionInitial: 'First Draft',
         versionNumbered: 'Draft {count}',
-        versionAdded: 'Added',
-        versionRemoved: 'Removed',
-        versionChanged: 'Changed',
-        versionDropHint: 'Drop a document here to add a new draft',
         pdfPreviewNative: 'PDF Original Preview',
         pdfPreviewFallback: 'Extracted Text Preview',
         copyPageDebugText: 'Copy Debug Text',
@@ -5575,9 +5550,7 @@
     }
     async function undoApplySnapshot(json) {
       const work = ensureProjectShape(JSON.parse(json));
-      const idx = (state.settings.works || []).findIndex(w => w.workspace && w.workspace.workId === (work.workspace && work.workspace.workId));
-      if (idx >= 0) state.settings.works[idx] = work; else state.settings.works.push(work);
-      state.settings.activeWorkId = work.workspace.workId;
+      putActiveWorkInSettings(work);
       state.project = work;
       loadActiveDocumentToInput();
       await restorePdfPreviewFilesForProject(state.project).catch(err => console.warn('pdf preview cache restore failed', err));
@@ -6035,7 +6008,6 @@
         (project.settingClaims || []).length ||
         (project.revisionNotes || []).length ||
         (project.project && (project.project.title || project.project.savedProjectTitle)) ||
-        (project.sourceDocument && (project.sourceDocument.originalText || project.sourceDocument.importedFileName)) ||
         ((project.documents || []).some(doc => doc && (doc.originalText || doc.importedFileName || doc.sourceConfirmed)))
       ));
       if (hasAnyWork) {
@@ -6044,32 +6016,11 @@
         shaped.workspace.createdAt = shaped.workspace.createdAt || nowIso();
       }
       shaped.workspace.workId = shaped.workspace.workId || seededId('work', (shaped.workspace.title || shaped.project.savedProjectTitle || shaped.project.title || 'untitled') + (shaped.workspace.createdAt || nowIso()));
-      const inputDocuments = Array.isArray(project && project.documents) ? project.documents : [];
-      const shouldPromoteLegacySourceDocument = !inputDocuments.length && Boolean(
-        (shaped.sourceBlocks || []).length ||
-        (shaped.sourceDocument && (shaped.sourceDocument.originalText || shaped.sourceDocument.importedFileName || (shaped.sourceDocument.draftPages || []).length))
-      );
-      if (shouldPromoteLegacySourceDocument || !Array.isArray(shaped.documents) || !shaped.documents.length) {
-        const legacyKind = normalizeDocumentKind(shaped.project.documentKind || 'episode_script');
-        const legacyId = legacyKind === 'project_common'
-          ? 'project-common'
-          : (shaped.sourceDocument && shaped.sourceDocument.id && shaped.sourceDocument.id !== 'project-common' ? shaped.sourceDocument.id : 'doc-001');
-        const legacyDoc = makeSourceDocument(legacyId, shaped.project.title || '作品共通', legacyKind);
-        legacyDoc.episode = shaped.project.episode || '';
-        legacyDoc.originalText = shaped.sourceDocument && shaped.sourceDocument.originalText || '';
-        legacyDoc.rawImportedText = shaped.sourceDocument && shaped.sourceDocument.rawImportedText || legacyDoc.originalText || '';
-        legacyDoc.importedFileName = shaped.sourceDocument && shaped.sourceDocument.importedFileName || '';
-        legacyDoc.draftSourceType = shaped.sourceDocument && shaped.sourceDocument.draftSourceType || legacyDoc.draftSourceType || 'txt';
-        legacyDoc.draftPages = cloneJson(shaped.sourceDocument && shaped.sourceDocument.draftPages || []);
-        legacyDoc.reviewItems = cloneJson(shaped.sourceDocument && shaped.sourceDocument.reviewItems || []);
-        legacyDoc.pageMetadata = shaped.sourceDocument && shaped.sourceDocument.pageMetadata || [];
-        legacyDoc.pdfAnnotations = shaped.sourceDocument && shaped.sourceDocument.pdfAnnotations || [];
-        legacyDoc.pdfReviewOptions = shaped.sourceDocument && shaped.sourceDocument.pdfReviewOptions || {};
-        legacyDoc.pdfExtractionSignals = shaped.sourceDocument && shaped.sourceDocument.pdfExtractionSignals || {};
-        legacyDoc.qualityGate = Object.assign(legacyDoc.qualityGate, shaped.sourceDocument && shaped.sourceDocument.qualityGate || {});
-        shaped.documents = [legacyDoc];
-        shaped.activeDocumentId = legacyDoc.id;
-        (shaped.sourceBlocks || []).forEach((b) => { b.sourceDocumentId = legacyDoc.id; });
+      if (!Array.isArray(shaped.documents) || !shaped.documents.length) {
+        const kind = shaped.project.documentKind;
+        const firstDoc = makeSourceDocument(kind === 'project_common' ? 'project-common' : 'doc-001', shaped.project.title || '作品共通', kind);
+        firstDoc.episode = shaped.project.episode || '';
+        shaped.documents = [firstDoc];
       }
       shaped.documents = shaped.documents.map((doc, index) => {
         const normalized = Object.assign(makeSourceDocument(doc.id || ('doc-' + pad(index + 1, 3)), doc.title || ('untitled_' + pad(index + 1, 2)), doc.documentKind || 'episode_script'), doc || {});
@@ -6113,11 +6064,10 @@
         if (doc.parentId !== 'root' && !folderIds.has(doc.parentId)) doc.parentId = 'root';
       });
       if (!shaped.activeDocumentId || !shaped.documents.some(doc => doc.id === shaped.activeDocumentId)) shaped.activeDocumentId = shaped.documents[0].id;
-      delete shaped.sourceDocument;
       shaped.sourceBlocks = shaped.sourceBlocks || [];
       shaped.entities = shaped.entities || [];
       shaped.settingClaims = shaped.settingClaims || [];
-      shaped.revisionNotes = shaped.revisionNotes || shaped.retakeDirectives || [];
+      shaped.revisionNotes = shaped.revisionNotes || [];
       shaped.audit = shaped.audit || [];
       shaped.sourceBlocks.forEach((b) => {
         if (!b.sourceDocumentId || !shaped.documents.some(doc => doc.id === b.sourceDocumentId)) b.sourceDocumentId = shaped.activeDocumentId;
@@ -6155,10 +6105,6 @@
         settings.generator = Object.assign(settings.generator, raw.generator || {});
         settings.works = raw.works.map(work => ensureProjectShape(work)).filter(work => workspaceReady(work));
         settings.activeWorkId = raw.activeWorkId || (settings.works[0] && settings.works[0].workspace.workId) || '';
-      } else if (raw && (raw.project || raw.workspace || raw.sourceBlocks || raw.documents)) {
-        const legacyWork = ensureProjectShape(raw);
-        settings.works = workspaceReady(legacyWork) ? [legacyWork] : [];
-        settings.activeWorkId = settings.works[0] && settings.works[0].workspace.workId || '';
       }
       if (!settings.works.some(work => work.workspace.workId === settings.activeWorkId)) {
         settings.activeWorkId = settings.works[0] && settings.works[0].workspace.workId || '';
@@ -6170,12 +6116,17 @@
       if (!state.settings) state.settings = blankSettings();
       if (!workspaceReady(state.project)) return;
       state.project = ensureProjectShape(state.project);
-      const workId = state.project.workspace.workId;
-      const index = (state.settings.works || []).findIndex(work => work.workspace && work.workspace.workId === workId);
-      if (index >= 0) state.settings.works[index] = state.project;
-      else state.settings.works.push(state.project);
-      state.settings.activeWorkId = workId;
+      putActiveWorkInSettings(state.project);
       state.settings.generator.generatedAt = nowIso();
+    }
+
+    // Replaces the stored copy of this work (or adds it) and makes it the active work.
+    function putActiveWorkInSettings(work) {
+      const workId = work.workspace.workId;
+      const index = state.settings.works.findIndex(item => item.workspace && item.workspace.workId === workId);
+      if (index >= 0) state.settings.works[index] = work;
+      else state.settings.works.push(work);
+      state.settings.activeWorkId = workId;
     }
 
     function setActiveWork(workId) {
@@ -7067,7 +7018,7 @@
       scanLines.forEach((line, index) => {
         const joined = [line, scanLines[index + 1] || '', scanLines[index + 2] || ''].filter(Boolean).join('\n');
         DEFAULT_DIALOG_QUOTE_PAIRS.forEach((pair) => {
-          if (looksLikeDialogWithQuotePair(joined, pair) || looksLikeDialogStartWithQuotePair(line, pair)) {
+          if (matchDialogQuoteParts(joined, pair) || matchDialogStartQuoteParts(line, pair)) {
             counts.set(dialogQuotePairKey(pair), (counts.get(dialogQuotePairKey(pair)) || 0) + 1);
           }
         });
@@ -7108,52 +7059,38 @@
       return dialogQuotePairs().some(pair => clean.startsWith(pair.open) && clean.endsWith(pair.close));
     }
 
-    function looksLikeDialogWithQuotePair(raw, pair) {
-      return Boolean(matchDialogQuoteParts(raw, pair));
-    }
-
-    function looksLikeDialogStartWithQuotePair(raw, pair) {
-      return Boolean(matchDialogStartQuoteParts(raw, pair));
+    // Speaker head before the opening quote: a name with an optional (modifier). null when it is not a speaker.
+    function dialogHeadBeforeQuote(source, openIndex, fallbackModifier) {
+      if (openIndex <= 0) return null;
+      const headMatch = source.slice(0, openIndex).trim().match(/^(.{1,42}?)(?:[（(]([^）)]{1,32})[）)])?$/u);
+      if (!headMatch || isInvalidDialogHeadShape(headMatch[1])) return null;
+      const headParts = normalizeDialogHeadParts(headMatch[1], headMatch[2] || fallbackModifier || '');
+      if (isNonSpeakerDialogHead(headParts.rawHead || headMatch[1])) return null;
+      if (!headParts.speaker || charLen(headParts.speaker) > 32) return null;
+      return { speaker: headParts.speaker, modifier: headParts.modifierInfo.modifier, modifierRaw: headParts.modifierRaw,
+        dialogMode: headParts.modifierInfo.mode, headHasModifier: Boolean(headMatch[2]) };
     }
 
     function matchDialogQuoteParts(raw, pair) {
       const source = String(raw || '').trim();
       if (!source || !pair || !pair.open || !pair.close) return null;
       const openIndex = source.indexOf(pair.open);
-      if (openIndex <= 0) return null;
       const closeIndex = source.indexOf(pair.close, openIndex + pair.open.length);
-      if (closeIndex <= openIndex || closeIndex !== source.length - pair.close.length) return null;
-      const head = source.slice(0, openIndex).trim();
+      if (openIndex <= 0 || closeIndex <= openIndex || closeIndex !== source.length - pair.close.length) return null;
       const body = source.slice(openIndex + pair.open.length, closeIndex);
-      const headMatch = head.match(/^(.{1,42}?)(?:[（(]([^）)]{1,32})[）)])?$/u);
-      if (!headMatch) return null;
-      if (isInvalidDialogHeadShape(headMatch[1])) return null;
       const bodyModifier = extractLeadingDialogModifier(body);
-      const bodyText = headMatch[2] ? body : bodyModifier.text;
-      const headParts = normalizeDialogHeadParts(headMatch[1], headMatch[2] || bodyModifier.modifierRaw || '');
-      const speaker = headParts.speaker;
-      if (isNonSpeakerDialogHead(headParts.rawHead || headMatch[1])) return null;
-      if (!speaker || charLen(speaker) > 32) return null;
-      const rawModifier = headParts.modifierRaw;
-      const modifierInfo = headParts.modifierInfo;
-      return { speaker, modifier: modifierInfo.modifier, modifierRaw: rawModifier, dialogMode: modifierInfo.mode, text: bodyText, openQuote: pair.open, closeQuote: pair.close };
+      const head = dialogHeadBeforeQuote(source, openIndex, bodyModifier.modifierRaw);
+      if (!head) return null;
+      return { speaker: head.speaker, modifier: head.modifier, modifierRaw: head.modifierRaw, dialogMode: head.dialogMode,
+        text: head.headHasModifier ? body : bodyModifier.text, openQuote: pair.open, closeQuote: pair.close };
     }
 
     function matchDialogStartQuoteParts(raw, pair) {
       const source = String(raw || '').trim();
       if (!source || !pair || !pair.open) return null;
-      const openIndex = source.indexOf(pair.open);
-      if (openIndex <= 0) return null;
-      const head = source.slice(0, openIndex).trim();
-      const headMatch = head.match(/^(.{1,42}?)(?:[（(]([^）)]{1,32})[）)])?$/u);
-      if (!headMatch) return null;
-      if (isInvalidDialogHeadShape(headMatch[1])) return null;
-      const headParts = normalizeDialogHeadParts(headMatch[1], headMatch[2] || '');
-      const speaker = headParts.speaker;
-      if (isNonSpeakerDialogHead(headParts.rawHead || headMatch[1])) return null;
-      if (!speaker || charLen(speaker) > 32) return null;
-      const modifierInfo = headParts.modifierInfo;
-      return { speaker, modifier: modifierInfo.modifier, modifierRaw: headParts.modifierRaw, dialogMode: modifierInfo.mode, openQuote: pair.open, closeQuote: pair.close };
+      const head = dialogHeadBeforeQuote(source, source.indexOf(pair.open), '');
+      if (!head) return null;
+      return { speaker: head.speaker, modifier: head.modifier, modifierRaw: head.modifierRaw, dialogMode: head.dialogMode, openQuote: pair.open, closeQuote: pair.close };
     }
 
     function matchDialogSpeakerCueLine(raw) {
@@ -7303,8 +7240,6 @@
     ]);
     const FRONT_AND_CAST_BLOCK_TYPES = Object.freeze(CAST_BLOCK_TYPES.concat(FRONT_MATTER_BLOCK_TYPES));
 
-    const CAST_LIST_HARD_CAP = 120;
-    const CAST_ENTRY_LOW_CONFIDENCE_THRESHOLD = 80;
 
     const LOW_CONFIDENCE_THRESHOLD = 0.6;
 
@@ -7331,64 +7266,6 @@
       return logicalPages
         .slice(pageIndex + 1, pageIndex + BODY_START_LOOKAHEAD_PAGES)
         .every(next => scenarioPageLooksLikeBody(next.lines || [], profile));
-    }
-
-    function classifyTextToBlocks(text) {
-      const pages = splitPages(text);
-      const profile = createScenarioParserProfile(pages);
-      const quality = detectQuality(pages, profile);
-      const context = {
-        zone: 'front_matter',
-        bodyStarted: false,
-        bodyEnded: false,
-        castEntryCount: 0,
-        castHardCap: CAST_LIST_HARD_CAP,
-        currentScene: '',
-        currentLocationName: '',
-        currentTimeOfDay: '',
-        currentScenePart: ''
-      };
-      const blocks = [];
-      let globalOrder = 0;
-      const logicalPages = buildScenarioLogicalPageLines(pages, profile);
-      const foundBodyStart = logicalPages.findIndex((page, index) => scenarioBodyStartsAtPage(logicalPages, index, profile));
-      const bodyStartIndex = foundBodyStart < 0 ? 0 : foundBodyStart;
-      logicalPages.forEach((page, pageIndex) => {
-        const expandedLines = page.lines || [];
-        if (!context.bodyStarted && pageIndex >= bodyStartIndex) {
-          context.zone = 'body';
-          context.bodyStarted = true;
-        }
-        expandedLines.forEach((line, lineIndex) => {
-          const raw = line.trim();
-          if (!raw) return;
-          globalOrder += 1;
-          const classification = classifyLine(raw, context, page.pageNo, lineIndex, quality, profile);
-          if (classification.type === 'scene_heading') {
-            const sceneText = normalizeSceneHeadingText(raw);
-            classification.text = sceneText || raw;
-            const sceneMeta = parseSceneMeta(classification.text, context.currentLocationName);
-            classification.locationName = sceneMeta.locationName || classification.locationName || '';
-            classification.timeOfDay = sceneMeta.timeOfDay || classification.timeOfDay || '';
-            classification.scenePart = sceneMeta.scenePart || classification.scenePart || '';
-            if (classification.locationName) context.currentLocationName = classification.locationName;
-            else if (classification.scenePart) context.currentLocationName = '';
-            if (classification.timeOfDay) context.currentTimeOfDay = classification.timeOfDay;
-            if (classification.scenePart) context.currentScenePart = classification.scenePart;
-          }
-          if (classification.type === 'section_marker' && classification.scenePart) {
-            context.currentScenePart = classification.scenePart;
-            context.currentLocationName = '';
-          }
-          if (classification.type === 'scene_heading' || classification.type === 'section_marker') context.currentScene = classification.text || raw;
-          classification.currentScene = context.currentScene;
-          if (!classification.locationName) classification.locationName = context.currentLocationName;
-          if (!classification.timeOfDay) classification.timeOfDay = context.currentTimeOfDay;
-          if (!classification.scenePart) classification.scenePart = context.currentScenePart;
-          blocks.push(makeBlock('b' + pad(globalOrder, 4), raw, classification, page.pageNo, lineIndex + 1, globalOrder));
-        });
-      });
-      return { blocks, quality };
     }
 
     function pageHasBodySignal(lines, profile) {
@@ -7848,7 +7725,7 @@
         if (!next) { cursor += 1; continue; }
         if (lineIsScriptBlockBoundary(next, profile, { completeDialog: false, includeSpeakerCue, end: false, cast: false })) break;
         group.push(next);
-        if (dialogGroupComplete(group, profile)) {
+        if (dialogGroupCompleteParts(group, profile)) {
           cursor += 1;
           break;
         }
@@ -7891,10 +7768,6 @@
       return null;
     }
 
-    function dialogGroupComplete(group, profile) {
-      return Boolean(dialogGroupCompleteParts(group, profile));
-    }
-
     function pushCompleteDialogGroup(output, group, profile) {
       const parts = dialogGroupCompleteParts(group, profile);
       if (!parts) return false;
@@ -7930,66 +7803,6 @@
       return output;
     }
 
-    function classifyLine(raw, context, pageNo, lineIndex, quality, profile) {
-      if (/^\d+$/.test(raw)) return classification('page_number', context.zone, false, 'none', 0.92, ['page number']);
-      if (/^https?:\/\//.test(raw)) return classification('reference_url', 'appendix', false, 'none', 0.9, ['reference url']);
-      if (isRevisionLine(raw)) return classification('revision_comment', 'editorial_comment', false, 'none', 0.76, ['comment marker']);
-      if (isEndMarkerLine(raw, context.bodyStarted)) {
-        context.bodyEnded = true;
-        return classification('end_marker', 'body_end', false, 'none', 0.96, ['end marker']);
-      }
-      if (context.bodyEnded) return classification('appendix_text', 'appendix', false, 'none', 0.66, ['after end marker']);
-      if (!context.bodyStarted && isCastSectionLine(raw)) {
-        context.zone = 'cast_list';
-        return castSectionClassification();
-      }
-      if (!context.bodyStarted && context.zone === 'cast_list') {
-        if (isLikelyCastEntryLine(raw, profile)) {
-          context.castEntryCount += 1;
-          const c = classification('cast_entry', 'cast_list', false, 'none', context.castEntryCount > CAST_ENTRY_LOW_CONFIDENCE_THRESHOLD ? 0.62 : 0.84, ['cast entry before body']);
-          const castProfile = parseCharacterProfileFromCastText(raw);
-          c.characterName = castProfile.name || extractCastNames(raw)[0] || '';
-          c.characterGender = castProfile.gender || '';
-          c.characterAge = castProfile.age || '';
-          c.characterProfile = Object.assign({}, castProfile);
-          return c;
-        }
-        if (isStrongBodyStart(raw, profile)) {
-          context.zone = 'body';
-          context.bodyStarted = true;
-          return classifyBody(raw, quality, ['body start exits cast list'], profile);
-        }
-        if (isCastDescriptionLine(raw, profile)) {
-          return classification('cast_note', 'cast_list', false, 'none', 0.70, ['cast description before body']);
-        }
-        if (context.castEntryCount >= context.castHardCap) {
-          quality.warnings.push('cast hard cap exceeded; body detection likely failed');
-          return classification(UNCLASSIFIED_BLOCK_TYPE, 'low_confidence', false, 'none', 0.35, ['cast hard cap exceeded'], ['上限超過']);
-        }
-        return classification('cast_note', 'cast_list', false, 'none', 0.56, ['inside cast list before body'], ['cast note / body boundary review']);
-      }
-      if (!context.bodyStarted) {
-        if (isStrongBodyStart(raw, profile)) {
-          context.zone = 'body';
-          context.bodyStarted = true;
-          return classifyBody(raw, quality, ['strong body start'], profile);
-        }
-        if (parseDialog(raw, profile)) {
-          context.zone = 'body';
-          context.bodyStarted = true;
-          return classifyBody(raw, quality, ['dialog before scene heading; body assumed'], profile);
-        }
-        const fs = frontScore(raw, pageNo, lineIndex, profile);
-        if (fs >= 6) return classifyFront(raw, fs);
-        return classification('front_summary', 'front_matter', false, 'none', 0.55, ['front matter before body']);
-      }
-      if (isCastSectionLine(raw)) {
-        return classification('technical_note', 'appendix', false, 'none', 0.55, ['late cast/list marker; not switching body to cast']);
-      }
-      context.zone = 'body';
-      return classifyBody(raw, quality, ['body classifier'], profile);
-    }
-
     function classification(type, zone, assignableToCut, assignDefault, confidence, evidence, warnings) {
       return { type, zone, assignableToCut, assignDefault, confidence, evidence: evidence || [], warnings: warnings || (confidence < LOW_CONFIDENCE_THRESHOLD ? ['manual review recommended'] : []) };
     }
@@ -8015,36 +7828,6 @@
       else if (/ペラ|二百字換算|八百字換算|枚/.test(raw)) type = 'front_page_count_note';
       else if (/※|＊|テーマ|メモ/.test(raw)) type = 'front_summary';
       return classification(type, 'front_matter', false, 'none', Math.min(0.92, 0.48 + score * 0.055), ['front matter score'], []);
-    }
-
-    function classifyBody(raw, quality, evidence, profile) {
-      if (isEndMarkerLine(raw)) return classification('end_marker', 'body_end', false, 'none', 0.96, evidence.concat(['end marker']));
-      if (isPartMarkerText(raw, profile)) {
-        const c = classification('section_marker', 'body', true, 'action', 0.82, evidence.concat(['scenario part marker']));
-        c.scenePart = partMarkerLabel(raw);
-        return c;
-      }
-      if (isSectionMarkerLine(raw)) return classification('scene_heading', 'body', true, 'action', 0.88, evidence.concat(['scenario section marker']));
-      if (isBodyTextInsertLine(raw)) return classification('body_text', 'body', true, 'action', 0.88, evidence.concat(['body text/title insert']));
-      if (isSceneHeading(raw, profile)) return classification('scene_heading', 'body', true, 'action', 0.84, evidence.concat(['scene heading']));
-      if (startsWithNonDominantSceneMarker(raw, profile)) return classification('body_text', 'body', true, 'action', 0.74, evidence.concat(['non-scene marker text']));
-      if (/^□/.test(raw)) return classification('section_marker', 'body', true, 'action', 0.82, evidence.concat(['title/section marker']));
-      if (/^(暗転|回想|フラッシュバック|カットバック|戻って|×××)/.test(raw)) return classification('transition', 'body', true, 'action', 0.76, evidence.concat(['transition']));
-      // 받는 쪽(MoArt)의 대사 영역 타입은 dialog/narration/telop/monologue 넷뿐이라 음향 지시는 action으로 보낸다.
-      if (/^(SE|ＳＥ|BGM|Ｍ|音楽|無音|環境音)[：:「]/.test(raw)) return classification('sound_cue', 'body', true, 'action', 0.78, evidence.concat(['sound/music cue']));
-      const dialog = parseDialog(raw, profile);
-      if (dialog) {
-        const c = classification(dialog.type, 'body', true, 'dialog', dialog.confidence, evidence.concat(['dialog pattern']));
-        c.speaker = dialog.speaker;
-        c.characterName = dialog.speaker;
-        c.modifier = dialog.modifier;
-        c.modifierRaw = dialog.modifierRaw || '';
-        c.dialogMode = dialog.dialogMode || '';
-        c.text = dialog.text;
-        return c;
-      }
-      if (charLen(raw) <= 1) return classification(UNCLASSIFIED_BLOCK_TYPE, 'low_confidence', false, 'none', 0.30, ['too short'], ['manual review recommended']);
-      return classification('action', 'body', true, 'action', quality.verticalPdfSuspected ? 0.52 : 0.72, evidence.concat(['action fallback']));
     }
 
     function frontScore(raw, pageNo, lineIndex, profile) {
@@ -8610,12 +8393,7 @@
       const project = ensureProjectShape(state.project || blankProject());
       const doc = activeDocument(project);
       const versionMode = imported && imported.versionMode === 'overwrite' ? 'overwrite' : 'new';
-      const parsed = imported && imported.parsed ? imported.parsed : await parseDocumentSelfContained(text, {
-        sourceType: imported && imported.sourceType || doc.draftSourceType || 'txt',
-        sourceFileName: imported && imported.sourceFileName || doc.importedFileName || ''
-      });
-      if (doc.skipPreAnalyzeVersionSnapshot) doc.skipPreAnalyzeVersionSnapshot = false;
-      else if (versionMode === 'new' && (doc.sourceConfirmed || (doc.versions || []).length)) saveActiveDocumentVersionSnapshot(doc);
+      const parsed = imported.parsed;
       doc.originalText = text;
       doc.rawImportedText = doc.rawImportedText || text;
       doc.importedFileName = imported && imported.sourceFileName || doc.importedFileName || '';
@@ -8697,14 +8475,6 @@
       if (!removedEntityIds.size) return;
       project.settingClaims = (project.settingClaims || []).filter(claim => !removedEntityIds.has(claim.targetId));
       project.revisionNotes = (project.revisionNotes || []).filter(note => !removedEntityIds.has(note.targetId) && !(note.linkedEntityIds || []).some(id => removedEntityIds.has(id)));
-    }
-
-    async function parseDocumentSelfContained(text, options) {
-      const parsed = classifyTextToBlocks(text);
-      parsed.parserName = 'self_contained_script_parser';
-      parsed.warnings = parsed.quality.warnings;
-      if (options && options.sourceType) parsed.quality.sourceType = options.sourceType;
-      return parsed;
     }
 
     const MARKDOWN_TEXT_COLORS = {
@@ -9010,39 +8780,42 @@
       return nodes;
     }
 
-    function parseMarkdownDocument(markdownSource) {
-      const lines = String(markdownSource || '').replace(/\r\n?/g, '\n').split('\n').map((line, index) => {
+    function markdownSourceLines(markdownSource) {
+      return String(markdownSource || '').replace(/\r\n?/g, '\n').split('\n').map((line, index) => {
         const parsedLine = parseMarkdownSourceLine(line);
         parsedLine.index = index;
         return parsedLine;
       });
-      const plainText = lines.map(line => markdownLineIsFeedbackSlot(line) ? '' : line.text).join('\n');
-      const parsed = classifyTextToBlocks(plainText);
-      const lineQueues = new Map();
-      lines.forEach((line) => {
-        const key = norm(line.text);
-        if (!key) return;
-        if (!lineQueues.has(key)) lineQueues.set(key, []);
-        lineQueues.get(key).push(line);
+    }
+
+    function parseMarkdownDocument(markdownSource) {
+      const lines = markdownSourceLines(markdownSource);
+      const text = lines.map(line => markdownLineIsFeedbackSlot(line) ? '' : line.text).join('\n');
+      return { text, markdownBlocks: buildMarkdownDocumentBlocks(lines) };
+    }
+
+    function attachMarkdownSourceLines(blocks, items, markdownSource) {
+      const lines = markdownSourceLines(markdownSource).filter(line => norm(line.text) && !markdownLineIsFeedbackSlot(line));
+      const compact = value => norm(value).replace(/\s+/g, '');
+      const itemText = new Map((items || []).map(item => [item.id, item.text]));
+      let cursor = 0;
+      (blocks || []).forEach((block) => {
+        const want = compact(itemText.get(block.reviewItemId) || block.rawText || block.text || '');
+        let found = null;
+        for (let start = cursor; want && !found && start < lines.length; start += 1) {
+          let joined = '';
+          for (let end = start; end < lines.length && joined.length < want.length; end += 1) {
+            joined += compact(lines[end].text);
+            if (joined === want) found = { start, end };
+          }
+        }
+        const matched = found ? lines.slice(found.start, found.end + 1) : [];
+        if (found) cursor = found.end + 1;
+        block.inlineRuns = normalizeMarkdownRuns(matched.flatMap(line => line.runs), block.rawText || block.text || '');
+        block.markdownSourceLine = matched.length ? matched[0].source : '';
+        block.markdownHeadingLevel = matched.length ? matched[0].headingLevel : 0;
+        block.markdownLineIndex = matched.length ? matched[0].index : -1;
       });
-      let unmatchedBlocks = 0;
-      parsed.blocks.forEach((block) => {
-        const key = norm(block.rawText || block.text || '');
-        const queue = lineQueues.get(key) || [];
-        const sourceLine = queue.shift() || null;
-        if (key && !sourceLine) unmatchedBlocks += 1;
-        block.inlineRuns = normalizeMarkdownRuns(sourceLine && sourceLine.runs, block.rawText || block.text || '');
-        block.markdownSourceLine = sourceLine && sourceLine.source || '';
-        block.markdownHeadingLevel = sourceLine && sourceLine.headingLevel || 0;
-        block.markdownLineIndex = sourceLine ? sourceLine.index : -1;
-      });
-      if (unmatchedBlocks && parsed.quality && Array.isArray(parsed.quality.warnings)) {
-        parsed.quality.warnings.push('markdown source line match failed x' + unmatchedBlocks);
-      }
-      parsed.parserName = 'structured_markdown_parser';
-      parsed.quality.sourceType = 'md';
-      parsed.markdownSource = String(markdownSource || '');
-      return { text: plainText, lines, parsed, markdownBlocks: buildMarkdownDocumentBlocks(lines) };
     }
 
     function markdownFeedbackSegments(runs) {
@@ -10392,18 +10165,22 @@
       return { runs: kept, cross };
     }
 
-    function pdfGlyphOverlayLine(orderedItems, vertical) {
-      const clean = (orderedItems || []).filter(Boolean);
-      if (!clean.length) return null;
-      const compactRect = compactPdfItemUnionRect(clean, vertical, 0.04);
+    // Geometry comes from every item; text and items follow textItems' reading order.
+    function pdfOverlayLineFromItems(items, textItems, vertical) {
+      const compactRect = compactPdfItemUnionRect(items, vertical, 0.04);
       return {
-        text: normalizePdfJapaneseInlineSpacing(clean.map(item => item.text).join('').replace(/\s+/g, ' ').trim()),
-        items: clean,
-        pageNo: clean[0] && clean[0].pageNo || 0,
-        visualGroupKey: pdfOverlayLineVisualGroupKey(clean),
+        text: normalizePdfJapaneseInlineSpacing(textItems.map(item => item.text).join('').replace(/\s+/g, ' ').trim()),
+        items: textItems,
+        pageNo: items[0] && items[0].pageNo || 0,
+        visualGroupKey: pdfOverlayLineVisualGroupKey(items),
         compactOverlayRect: compactRect,
         overlayRect: compactRect
       };
+    }
+
+    function pdfGlyphOverlayLine(orderedItems, vertical) {
+      const clean = (orderedItems || []).filter(Boolean);
+      return clean.length ? pdfOverlayLineFromItems(clean, clean, vertical) : null;
     }
 
     function groupPdfGlyphsToOverlayLines(items, shapeVertical) {
@@ -10629,16 +10406,7 @@
 
     function pdfJsOverlayLine(items, vertical) {
       const clean = (items || []).filter(Boolean);
-      const textItems = vertical ? orderPdfItemsBySourceOrder(clean) : clean;
-      const compactRect = compactPdfItemUnionRect(clean, vertical, 0.04);
-      return {
-        text: normalizePdfJapaneseInlineSpacing(textItems.map(item => item.text).join('').replace(/\s+/g, ' ').trim()),
-        items: textItems,
-        pageNo: clean[0] && clean[0].pageNo || 0,
-        visualGroupKey: pdfOverlayLineVisualGroupKey(clean),
-        compactOverlayRect: compactRect,
-        overlayRect: compactRect
-      };
+      return pdfOverlayLineFromItems(clean, vertical ? orderPdfItemsBySourceOrder(clean) : clean, vertical);
     }
 
     function sortPdfJsVerticalItemsTopToBottom(items) {
@@ -10874,7 +10642,7 @@
       // 「0.9 로 덮인다」는 앞 판단은 근거가 부족했다(2026-08-09 정정).
       // rawWidth(1.25%)는 컬럼 피치(1.9~2.1%)보다 작아 이웃을 침범하지 않는다.
       //
-      // 0.82 는 근거 불명이다 — 실측(docs/history/coordinate_correction_review_2026-08-08.md §7-1,
+      // 0.82 는 근거 불명이다 — 실측(`git show b99fefd:docs/history/coordinate_correction_review_2026-08-08.md` §7-1,
       // 3,807 아이템): 이 코퍼스에서 한 번도 이기지 않는다. widthPct/heightPct 가 판형 종횡비
       // 0.707 로 균일해 min 이 언제나 rawWidth 를 고르기 때문이다. 판형이 세로로 서면 비가
       // 1.415 가 되어 이 항이 깨어나고 글자 폭을 82% 로 줄이는데, 그 82% 는 검증된 적이 없다.
@@ -10913,7 +10681,7 @@
     //
     // 계수는 무차원이라 규모에 안전하지만 **상·하한은 페이지 높이 % 절대값**이다
     // (실측: 런 쪽에서 3.2% 가 상·하한에 걸리고 대부분 큰 글자다 — 센 것은
-    // docs/history/coordinate_correction_review_2026-08-08.md §7-2 에 있다: 상한 103 · 하한 18 · 자유 3,686).
+    // `git show b99fefd:docs/history/coordinate_correction_review_2026-08-08.md` §7-2 에 있다: 상한 103 · 하한 18 · 자유 3,686).
     // pitch 배수로 바꾸면 무차원이 되지만 그때는 좌표가 바뀌므로 별건이다 — 미루기로 한 것도 그 §7-2 에 적혀 있다.
     function pdfVerticalPadPct(pitch, factor, minPad, maxPad) {
       const source = Number(pitch) || 0;
@@ -13778,31 +13546,16 @@
     }
 
     function moveDocumentTreeNodeBetween(type, id, parentId, beforeId, afterId) {
-      const target = parentId || 'root';
       const before = treeNodeByAnyId(beforeId);
       const after = treeNodeByAnyId(afterId);
-      let order;
       const bo = before ? Number(before.sortOrder || 0) : null;
       const ao = after ? Number(after.sortOrder || 0) : null;
+      let order;
       if (bo != null && ao != null) order = bo === ao ? bo + DOCUMENT_TREE_SORT_STEP / 2 : (bo + ao) / 2;
       else if (bo != null) order = bo + DOCUMENT_TREE_SORT_STEP;
       else if (ao != null) order = ao - DOCUMENT_TREE_SORT_STEP;
       else order = DOCUMENT_TREE_SORT_STEP;
-      if (type === 'folder') {
-        const folder = folderById(id);
-        if (!folder || folder.id === target || isAncestorFolder(folder.id, target)) return;
-        folder.parentId = target;
-        folder.sortOrder = order;
-        folder.updatedAt = nowIso();
-      } else if (type === 'document') {
-        const doc = documentById(id);
-        if (!doc || doc.id === 'project-common') return;
-        doc.parentId = target;
-        doc.sortOrder = order;
-        doc.updatedAt = nowIso();
-      } else return;
-      markProjectChanged('reorder_document_tree_node');
-      syncAll(false);
+      moveDocumentTreeNode(type, id, parentId, order, 'reorder_document_tree_node');
     }
 
     function renderDocumentContextMenu() {
@@ -14057,23 +13810,17 @@
       syncAll(false);
     }
 
-    function moveDocumentTreeNode(type, id, targetParentId) {
-      const target = targetParentId || 'root';
-      if (type === 'root') return;
-      if (type === 'folder') {
-        const folder = folderById(id);
-        if (!folder || folder.id === target || isAncestorFolder(folder.id, target)) return;
-        folder.parentId = target;
-        folder.sortOrder = nextDocumentTreeSortOrder(target);
-        folder.updatedAt = nowIso();
-      } else if (type === 'document') {
-        const doc = documentById(id);
-        if (!doc || doc.id === 'project-common') return;
-        doc.parentId = target;
-        doc.sortOrder = nextDocumentTreeSortOrder(target);
-        doc.updatedAt = nowIso();
-      }
-      markProjectChanged('move_document_tree_node');
+    // sortOrder omitted: append at the end of the target folder.
+    function moveDocumentTreeNode(type, id, parentId, sortOrder, reason) {
+      const target = parentId || 'root';
+      const node = type === 'folder' ? folderById(id) : (type === 'document' ? documentById(id) : null);
+      if (!node) return;
+      if (type === 'folder' && (node.id === target || isAncestorFolder(node.id, target))) return;
+      if (type === 'document' && node.id === 'project-common') return;
+      node.parentId = target;
+      node.sortOrder = sortOrder == null ? nextDocumentTreeSortOrder(target) : sortOrder;
+      node.updatedAt = nowIso();
+      markProjectChanged(reason || 'move_document_tree_node');
       syncAll(false);
     }
 
@@ -15885,62 +15632,6 @@
       return [reviewMarkdownBlockToken(item), '#TEXT', sourceReviewItemText(item)].join('\n').trim();
     }
 
-    function buildTaggedSourceReviewItems(pageText, pageNo, orderRef, profile) {
-      const text = String(pageText || '');
-      const markerPattern = /\[(CHA|CHAR|CHARACTER|MODE|DIALOG|ACTION|SCENE|TEXT|CAST|END|NOTE|LINK)\(([\s\S]*?)\)\]/gi;
-      const matches = Array.from(text.matchAll(markerPattern));
-      if (!matches.length) return [];
-      const items = [];
-      let pendingSpeaker = '';
-      let pendingMode = '';
-      matches.forEach((match) => {
-        const key = String(match[1] || '').toUpperCase();
-        const value = String(match[2] || '').trim();
-        if (!value) return;
-        if (key === 'CHA' || key === 'CHAR' || key === 'CHARACTER') {
-          pendingSpeaker = value;
-          return;
-        }
-        if (key === 'MODE') {
-          pendingMode = value;
-          return;
-        }
-        if (key === 'DIALOG') {
-          pushSourceReviewItem(items, 'dialog', pageNo, sourceReviewDialogItemText(value, pendingSpeaker, pendingMode), orderRef);
-          pendingSpeaker = '';
-          pendingMode = '';
-          return;
-        }
-        if (key === 'ACTION') {
-          appendPlainSourceReviewItems(items, value, pageNo, orderRef, 'action', profile);
-          return;
-        }
-        if (key === 'SCENE') {
-          pushSourceReviewItem(items, 'scene', pageNo, value, orderRef);
-          return;
-        }
-        if (key === 'CAST') {
-          pushSourceReviewItem(items, 'character', pageNo, value, orderRef);
-          return;
-        }
-        if (key === 'END') {
-          pushSourceReviewItem(items, 'end', pageNo, value, orderRef);
-          return;
-        }
-        if (key === 'NOTE') {
-          pushSourceReviewItem(items, 'note', pageNo, value, orderRef);
-          return;
-        }
-        if (key === 'LINK') {
-          pushSourceReviewItem(items, 'link', pageNo, value, orderRef);
-          return;
-        }
-        appendPlainSourceReviewItems(items, value, pageNo, orderRef, 'text', profile);
-      });
-      if (pendingSpeaker) pushSourceReviewItem(items, 'character', pageNo, pendingSpeaker, orderRef);
-      return items;
-    }
-
     function isCastGroupMarkerLine(raw) {
       const text = norm(raw);
       return CAST_GROUP_MARKER_RE.test(text);
@@ -16146,13 +15837,7 @@
     }
 
     function groupReviewItemsByPage(items) {
-      const pages = new Map();
-      (items || []).forEach((item) => {
-        const pageNo = item.pageNo || 1;
-        if (!pages.has(pageNo)) pages.set(pageNo, []);
-        pages.get(pageNo).push(item);
-      });
-      return Array.from(pages.entries()).sort((a, b) => Number(a[0]) - Number(b[0]));
+      return groupByPageNo(items, item => item.pageNo || 1);
     }
 
     function renderSourceReviewPage(pageNo, pageItems, pageText, readOnly) {
@@ -16861,10 +16546,7 @@
       if (!draft) return null;
       syncSourceReviewDraftFromDom();
       const doc = sourceReviewDraftDocument();
-      if (doc.sourceConfirmed || (doc.versions || []).length) {
-        saveActiveDocumentVersionSnapshot(doc);
-        doc.skipPreAnalyzeVersionSnapshot = true;
-      }
+      if (doc.sourceConfirmed || (doc.versions || []).length) saveActiveDocumentVersionSnapshot(doc);
       const text = serializeSourceReviewDraft(draft);
       const textChanged = text !== doc.originalText;
       doc.originalText = text;
@@ -17938,7 +17620,7 @@
     function ensurePdfOverlayRectsForPageFromDraft(doc, pageNo) {
       const targetPageNo = overlayPageNoForBlock(null, pageNo);
       const hydrated = hydratePdfOverlayRectsForPageFromReviewItems(doc, targetPageNo);
-      if (!doc || doc.draftSourceType !== 'pdf' || !pageHasMissingPdfOverlayRects(doc, targetPageNo)) return hydrated;
+      if (!doc || doc.draftSourceType !== 'pdf' || !pdfOverlayMissingRectsKey(doc, targetPageNo)) return hydrated;
       const page = pdfLogicalPageForDocument(doc, targetPageNo);
       const items = pdfDraftPageTextItemsForOverlayRepair(page);
       if (!items.length) return hydrated;
@@ -19222,10 +18904,6 @@
       return [doc.id, pageNo, items.length, missingKey].join('#');
     }
 
-    function pageHasMissingPdfOverlayRects(doc, pageNo) {
-      return Boolean(pdfOverlayMissingRectsKey(doc, pageNo));
-    }
-
     function pdfOverlayMissingRectsKey(doc, pageNo) {
       const targetPageNo = Number(pageNo || 1);
       return (state.project.sourceBlocks || []).filter(block => {
@@ -20073,60 +19751,75 @@
       dot.setAttribute('cy', p1.y);
     }
 
-    function beginPdfFeedbackNoteDrag(ev, stack, blockId) {
-      if (state.pdfOverlayDebugMode) return;
+    function clampNotePct(value, sizePct) {
+      return Math.max(0.2, Math.min(100 - sizePct - 0.2, value));
+    }
+
+    // Drags a note stack on the feedback layer. Only the pointer that started the drag moves or ends it;
+    // a cancelled drag keeps the last position once it passed the 3px threshold.
+    function beginPdfNoteStackDrag(ev, stack, onFrame, onDrop) {
+      if (state.pdfOverlayDebugMode || stack._dragPointerId != null) return;
       ev.preventDefault();
       ev.stopPropagation();
       const layer = $('pdfFeedbackLayer');
       if (!layer) return;
+      const pointerId = ev.pointerId;
+      stack._dragPointerId = pointerId;
       const lw = layer.clientWidth || 1, lh = layer.clientHeight || 1;
       const startX = ev.clientX, startY = ev.clientY;
       const startLeft = parseFloat(stack.style.left) || 0;
       const startTop = parseFloat(stack.style.top) || 0;
-      const stackW = stack.offsetWidth, stackH = stack.offsetHeight;
-      const wPct = stackW / lw * 100, hPct = stackH / lh * 100;
-      const type = (notesFor('block', blockId)[0] || {}).noteType;
-      const linkType = noteTypeClass(type);
-      const cache = { lw, lh, stackW, stackH, g: null, anchor: null };
-      const a = pdfFeedbackBlockRect(blockId);
-      if (a) cache.anchor = pdfFeedbackAnchorPx(a, lw, lh);
-      const svg = ensurePdfFeedbackLinkLayer(layer);
-      cache.g = svg.querySelector(`[data-link-for="${blockId}"]`) || null;
-      let moved = false;
-      let pendingX = startX, pendingY = startY, raf = 0;
+      const wPct = stack.offsetWidth / lw * 100, hPct = stack.offsetHeight / lh * 100;
+      let moved = false, pendingX = startX, pendingY = startY, raf = 0;
       const applyFrame = () => {
         raf = 0;
         const z = canvasZoomFactor();
-        const dl = (pendingX - startX) / z / lw * 100;
-        const dt = (pendingY - startY) / z / lh * 100;
-        stack.style.left = Math.max(0.2, Math.min(100 - wPct - 0.2, startLeft + dl)) + '%';
-        stack.style.top = Math.max(0.2, Math.min(100 - hPct - 0.2, startTop + dt)) + '%';
-        drawPdfFeedbackLink(layer, stack, blockId, linkType, cache);
+        stack.style.left = clampNotePct(startLeft + (pendingX - startX) / z / lw * 100, wPct) + '%';
+        stack.style.top = clampNotePct(startTop + (pendingY - startY) / z / lh * 100, hPct) + '%';
+        if (onFrame) onFrame(layer);
       };
       const onMove = (e) => {
+        if (e.pointerId !== pointerId) return;
         if (!moved && Math.abs(e.clientX - startX) < 3 && Math.abs(e.clientY - startY) < 3) return;
         if (!moved) { moved = true; stack.classList.add('dragging'); }
         pendingX = e.clientX;
         pendingY = e.clientY;
         if (!raf) raf = requestAnimationFrame(applyFrame);
       };
-      const onUp = () => {
+      const onEnd = (e) => {
+        if (e.pointerId !== pointerId) return;
         document.removeEventListener('pointermove', onMove);
-        document.removeEventListener('pointerup', onUp);
-        document.removeEventListener('pointercancel', onUp);
+        document.removeEventListener('pointerup', onEnd);
+        document.removeEventListener('pointercancel', onEnd);
+        stack._dragPointerId = null;
         if (raf) { cancelAnimationFrame(raf); applyFrame(); }
         stack.classList.remove('dragging');
         if (!moved) return;
         const txt = stack.querySelector('.pdf-feedback-note-text');
         const maxPx = txt ? parseFloat(txt.style.maxHeight) || null : null;
-        const pos = { left: parseFloat(stack.style.left) || 0, top: parseFloat(stack.style.top) || 0, maxPx };
-        notesFor('block', blockId).forEach((n) => { n.pdfPos = pos; });
-        stack.dataset.feedbackSide = 'manual';
+        onDrop({ left: parseFloat(stack.style.left) || 0, top: parseFloat(stack.style.top) || 0, maxPx });
         markProjectChanged('move_feedback_note');
       };
       document.addEventListener('pointermove', onMove);
-      document.addEventListener('pointerup', onUp);
-      document.addEventListener('pointercancel', onUp);
+      document.addEventListener('pointerup', onEnd);
+      document.addEventListener('pointercancel', onEnd);
+    }
+
+    function beginPdfFeedbackNoteDrag(ev, stack, blockId) {
+      const linkType = noteTypeClass((notesFor('block', blockId)[0] || {}).noteType);
+      let cache = null;
+      beginPdfNoteStackDrag(ev, stack, (layer) => {
+        if (!cache) {
+          cache = { lw: layer.clientWidth || 1, lh: layer.clientHeight || 1, stackW: stack.offsetWidth, stackH: stack.offsetHeight, g: null, anchor: null };
+          const a = pdfFeedbackBlockRect(blockId);
+          if (a) cache.anchor = pdfFeedbackAnchorPx(a, cache.lw, cache.lh);
+          cache.g = ensurePdfFeedbackLinkLayer(layer).querySelector(`[data-link-for="${blockId}"]`) || null;
+        }
+        drawPdfFeedbackLink(layer, stack, blockId, linkType, cache);
+      }, (pos) => {
+        notesFor('block', blockId).forEach((n) => { n.pdfPos = pos; });
+        stack.dataset.feedbackSide = 'manual';
+      });
     }
 
     function renderPdfFeedbackLayer() {
@@ -20180,8 +19873,8 @@
         const saved = entry.notes[0].pdfPos;
         applyPdfNoteCapsuleSize(stack, saved.maxPx || Math.max(64, (Math.min(46, Math.max(entry.rect.height, 22)) / 100) * layerH));
         const wPct = stack.offsetWidth / layerW * 100, hPct = stack.offsetHeight / layerH * 100;
-        stack.style.left = Math.max(0.2, Math.min(100 - wPct - 0.2, saved.left)) + '%';
-        stack.style.top = Math.max(0.2, Math.min(100 - hPct - 0.2, saved.top)) + '%';
+        stack.style.left = clampNotePct(saved.left, wPct) + '%';
+        stack.style.top = clampNotePct(saved.top, hPct) + '%';
         finishStack(entry, stack, 'manual');
       });
       auto.forEach((entry) => {
@@ -20272,45 +19965,11 @@
       return (state.project.revisionNotes || []).filter(n => n.targetType === 'page' && n.targetId === info.key);
     }
 
-    function beginPageNoteStackDrag(ev, stack, note) {
-      if (state.pdfOverlayDebugMode) return;
-      ev.preventDefault();
-      ev.stopPropagation();
-      const layer = $('pdfFeedbackLayer');
-      if (!layer) return;
-      const lw = layer.clientWidth || 1, lh = layer.clientHeight || 1;
-      const startX = ev.clientX, startY = ev.clientY;
-      const startLeft = parseFloat(stack.style.left) || 0;
-      const startTop = parseFloat(stack.style.top) || 0;
-      const wPct = stack.offsetWidth / lw * 100, hPct = stack.offsetHeight / lh * 100;
-      let moved = false, pendingX = startX, pendingY = startY, raf = 0;
-      const applyFrame = () => {
-        raf = 0;
-        const z = canvasZoomFactor();
-        const dl = (pendingX - startX) / z / lw * 100;
-        const dt = (pendingY - startY) / z / lh * 100;
-        stack.style.left = Math.max(0.2, Math.min(100 - wPct - 0.2, startLeft + dl)) + '%';
-        stack.style.top = Math.max(0.2, Math.min(100 - hPct - 0.2, startTop + dt)) + '%';
-      };
-      const onMove = (e) => {
-        if (!moved && Math.abs(e.clientX - startX) < 3 && Math.abs(e.clientY - startY) < 3) return;
-        if (!moved) { moved = true; stack.classList.add('dragging'); }
-        pendingX = e.clientX; pendingY = e.clientY;
-        if (!raf) raf = requestAnimationFrame(applyFrame);
-      };
-      const onUp = () => {
-        document.removeEventListener('pointermove', onMove);
-        document.removeEventListener('pointerup', onUp);
-        if (raf) { cancelAnimationFrame(raf); applyFrame(); }
-        stack.classList.remove('dragging');
-        if (!moved) return;
-        const txt = stack.querySelector('.pdf-feedback-note-text');
-        const maxPx = txt ? parseFloat(txt.style.maxHeight) || null : null;
-        note.pdfPos = { left: parseFloat(stack.style.left) || 0, top: parseFloat(stack.style.top) || 0, maxPx };
-        markProjectChanged('move_feedback_note');
-      };
-      document.addEventListener('pointermove', onMove);
-      document.addEventListener('pointerup', onUp);
+    function beginPageNoteStackDrag(ev, stack, noteId) {
+      beginPdfNoteStackDrag(ev, stack, null, (pos) => {
+        const note = (state.project.revisionNotes || []).find(n => n.id === noteId);
+        if (note) note.pdfPos = pos;
+      });
     }
 
     function renderPageFeedbackNotes(layer, occupied, layerW, layerH) {
@@ -20327,8 +19986,8 @@
         const wPct = stack.offsetWidth / layerW * 100, hPct = stack.offsetHeight / layerH * 100;
         const left = saved ? saved.left : (2 + (index % 5) * 5);
         const top = saved ? saved.top : (2 + (index % 4) * 8);
-        stack.style.left = Math.max(0.2, Math.min(100 - wPct - 0.2, left)) + '%';
-        stack.style.top = Math.max(0.2, Math.min(100 - hPct - 0.2, top)) + '%';
+        stack.style.left = clampNotePct(left, wPct) + '%';
+        stack.style.top = clampNotePct(top, hPct) + '%';
         stack.style.visibility = '';
         occupied.push({
           left: parseFloat(stack.style.left) || 0,
@@ -20340,7 +19999,7 @@
         stack.querySelectorAll('.pdf-feedback-note-head').forEach((head) => {
           head.addEventListener('pointerdown', (ev) => {
             if (ev.target.closest('[data-delete-revision-note]')) return;
-            beginPageNoteStackDrag(ev, stack, note);
+            beginPageNoteStackDrag(ev, stack, note.id);
           });
         });
         stack.querySelectorAll('.pdf-feedback-note-text').forEach((txt) => {
@@ -20353,15 +20012,16 @@
       return notes.length;
     }
 
-    function openPdfPageFeedbackComposer(posPct, editNoteId) {
-      const info = pdfFeedbackCurrentPageInfo();
+    // One composer for block and page notes. The note being edited is looked up again on save;
+    // if it was deleted meanwhile the text is saved as a new note.
+    function openNoteComposer({ targetType, targetId, targetText, editNoteId, place, outsideIgnore, onAdded }) {
       const layer = $('pdfFeedbackLayer');
-      if (!info || !layer) return;
+      if (!layer) return null;
       closePdfFeedbackComposer();
-      const editNote = editNoteId ? (state.project.revisionNotes || []).find(n => n.id === editNoteId) : null;
-      const anchorPos = posPct || (editNote && editNote.pdfPos) || { left: 30, top: 6 };
-      state.pdfFeedbackComposer = { blockId: '', pageKey: info.key, pagePos: anchorPos, noteType: editNote ? (editNote.noteType || 'retake') : 'retake', noteId: editNote ? editNote.id : null };
-      const targetText = t('pageNoteTarget', { page: info.pageNo });
+      const findNote = id => id ? (state.project.revisionNotes || []).find(n => n.id === id) : null;
+      const editNote = findNote(editNoteId);
+      let noteType = editNote ? (editNote.noteType || 'retake') : 'retake';
+      state.pdfFeedbackComposer = { targetType, targetId };
       const wrap = document.createElement('div');
       wrap.className = 'pdf-feedback-composer';
       wrap.style.visibility = 'hidden';
@@ -20378,43 +20038,40 @@
           <button type="button" class="small save retake" data-fb-save>${esc(t('pdfFeedbackComposerSave'))}</button>
         </div>`;
       layer.appendChild(wrap);
-      const layerW = layer.clientWidth || 1;
-      const layerH = layer.clientHeight || 1;
-      const wPct = (wrap.offsetWidth / layerW) * 100;
-      const hPct = (wrap.offsetHeight / layerH) * 100;
-      wrap.style.left = Math.max(0.2, Math.min(100 - wPct - 0.2, anchorPos.left)) + '%';
-      wrap.style.top = Math.max(0.2, Math.min(100 - hPct - 0.2, anchorPos.top)) + '%';
+      const pos = place(wrap, layer, layer.clientWidth || 1, layer.clientHeight || 1);
+      wrap.style.left = pos.left + '%';
+      wrap.style.top = pos.top + '%';
       wrap.style.visibility = '';
       const ta = wrap.querySelector('textarea');
       const saveBtn = wrap.querySelector('[data-fb-save]');
       const setType = (type) => {
-        state.pdfFeedbackComposer.noteType = type;
+        noteType = type;
         wrap.querySelectorAll('[data-fb-type]').forEach(b => b.classList.toggle('active', b.getAttribute('data-fb-type') === type));
         saveBtn.className = 'small save ' + type;
       };
-      if (editNote) { ta.value = editNote.text || ''; setType(editNote.noteType || 'retake'); }
+      if (editNote) { ta.value = editNote.text || ''; setType(noteType); }
       wrap.querySelectorAll('[data-fb-type]').forEach(b => b.addEventListener('click', () => { setType(b.getAttribute('data-fb-type')); ta.focus(); }));
       wrap.querySelector('[data-fb-cancel]').addEventListener('click', closePdfFeedbackComposer);
       const commit = () => {
         const text = ta.value.trim();
         if (!text) { closePdfFeedbackComposer(); return; }
-        const editing = state.pdfFeedbackComposer.noteId
-          ? (state.project.revisionNotes || []).find(n => n.id === state.pdfFeedbackComposer.noteId)
-          : null;
+        const editing = findNote(editNoteId);
         if (editing) {
           editing.text = norm(text);
-          editing.noteType = state.pdfFeedbackComposer.noteType;
-          editing.color = editing.noteType === 'fact' ? 'green' : 'red';
-          state.project.audit.push({ at: nowIso(), action: 'edit_revision_note', noteId: editing.id, targetType: 'page', targetId: editing.targetId });
+          editing.noteType = noteType;
+          editing.color = noteType === 'fact' ? 'green' : 'red';
+          state.project.audit.push({ at: nowIso(), action: 'edit_revision_note', noteId: editing.id, targetType, targetId: editing.targetId });
           markProjectChanged('edit_revision_note_inline');
         } else {
-          const note = addRevisionNote('page', state.pdfFeedbackComposer.pageKey, state.pdfFeedbackComposer.noteType, text);
-          if (note) note.pdfPos = { left: state.pdfFeedbackComposer.pagePos.left, top: state.pdfFeedbackComposer.pagePos.top, maxPx: null };
+          const note = addRevisionNote(targetType, targetId, noteType, text);
+          if (note && onAdded) onAdded(note);
           markProjectChanged('add_revision_note_inline');
         }
         closePdfFeedbackComposer();
-        const panel = $('scriptStructurePanel');
-        if (panel) panel.dataset.renderKey = '';
+        if (targetType === 'page') {
+          const panel = $('scriptStructurePanel');
+          if (panel) panel.dataset.renderKey = '';
+        }
         syncAll(false);
       };
       saveBtn.addEventListener('click', commit);
@@ -20423,11 +20080,32 @@
         if (ev.key === 'Escape') { ev.preventDefault(); closePdfFeedbackComposer(); }
       });
       const onDocDown = (e) => {
-        if (e.target.closest('.pdf-feedback-composer')) return;
+        if (e.target.closest(outsideIgnore)) return;
         closePdfFeedbackComposer();
       };
       wrap._outside = onDocDown;
       setTimeout(() => { document.addEventListener('pointerdown', onDocDown, true); ta.focus(); }, 0);
+      return wrap;
+    }
+
+    function openPdfPageFeedbackComposer(posPct, editNoteId) {
+      const info = pdfFeedbackCurrentPageInfo();
+      if (!info) return;
+      const editNote = editNoteId ? (state.project.revisionNotes || []).find(n => n.id === editNoteId) : null;
+      const anchorPos = posPct || (editNote && editNote.pdfPos) || { left: 30, top: 6 };
+      openNoteComposer({
+        targetType: 'page',
+        targetId: info.key,
+        targetText: t('pageNoteTarget', { page: info.pageNo }),
+        editNoteId,
+        outsideIgnore: '.pdf-feedback-composer',
+        // The composer is kept inside the page; the note keeps the point the user picked.
+        place: (wrap, layer, layerW, layerH) => ({
+          left: clampNotePct(anchorPos.left, wrap.offsetWidth / layerW * 100),
+          top: clampNotePct(anchorPos.top, wrap.offsetHeight / layerH * 100)
+        }),
+        onAdded: (note) => { note.pdfPos = { left: anchorPos.left, top: anchorPos.top, maxPx: null }; }
+      });
     }
 
     let pageNoteMenuEl = null;
@@ -20471,90 +20149,27 @@
     bindPageNoteContextMenu();
 
     function openPdfFeedbackComposer(blockId, editNoteId) {
-      if (!blockId) return;
-      const layer = $('pdfFeedbackLayer');
-      const rect = pdfFeedbackBlockRect(blockId);
-      if (!layer || !rect) return;
-      closePdfFeedbackComposer();
-      document.querySelectorAll('.pdf-overlay-box.compose-active').forEach(b => b.classList.remove('compose-active'));
-      const box = findOverlayBoxForBlockId(blockId);
-      if (box) box.classList.add('compose-active');
-      const editNote = editNoteId ? (state.project.revisionNotes || []).find(n => n.id === editNoteId) : null;
-      state.pdfFeedbackComposer = { blockId, noteType: editNote ? (editNote.noteType || 'retake') : 'retake', noteId: editNote ? editNote.id : null };
+      const rect = blockId && pdfFeedbackBlockRect(blockId);
+      if (!rect) return;
       const block = (state.project.sourceBlocks || []).find(b => b.id === blockId);
-      const targetText = block ? displayPdfBlockText(block.rawText || block.text || '').slice(0, 40) : blockId;
-      const wrap = document.createElement('div');
-      wrap.className = 'pdf-feedback-composer';
-      wrap.style.visibility = 'hidden';
-      wrap.innerHTML = `
-        <div class="pdf-feedback-composer-target" title="${esc(targetText)}">${esc(targetText)}</div>
-        <div class="pdf-feedback-composer-type">
-          <button type="button" class="retake active" data-fb-type="retake">${esc(t('noteRetake'))}</button>
-          <button type="button" class="direct_rewrite" data-fb-type="direct_rewrite">${esc(t('rewriteDraft'))}</button>
-          <button type="button" class="fact" data-fb-type="fact">${esc(t('noteFact'))}</button>
-        </div>
-        <textarea placeholder="${esc(t('pdfFeedbackComposerPlaceholder'))}"></textarea>
-        <div class="pdf-feedback-composer-actions">
-          <button type="button" class="small ghost" data-fb-cancel>${esc(t('pdfFeedbackComposerCancel'))}</button>
-          <button type="button" class="small save retake" data-fb-save>${esc(t('pdfFeedbackComposerSave'))}</button>
-        </div>`;
-      layer.appendChild(wrap);
-      const layerW = layer.clientWidth || 1;
-      const layerH = layer.clientHeight || 1;
-      const occupied = Array.from(layer.querySelectorAll('.pdf-feedback-note-stack')).map(el => ({
-        left: parseFloat(el.style.left) || 0,
-        top: parseFloat(el.style.top) || 0,
-        width: (el.offsetWidth / layerW) * 100,
-        height: (el.offsetHeight / layerH) * 100
-      }));
-      const pos = placePdfFeedbackRect(rect, [{
-        w: (wrap.offsetWidth / layerW) * 100,
-        h: (wrap.offsetHeight / layerH) * 100
-      }], occupied, pdfFeedbackContentBand());
-      wrap.style.left = pos.left + '%';
-      wrap.style.top = pos.top + '%';
-      wrap.style.visibility = '';
-      const ta = wrap.querySelector('textarea');
-      const saveBtn = wrap.querySelector('[data-fb-save]');
-      const setType = (type) => {
-        state.pdfFeedbackComposer.noteType = type;
-        wrap.querySelectorAll('[data-fb-type]').forEach(b => b.classList.toggle('active', b.getAttribute('data-fb-type') === type));
-        saveBtn.className = 'small save ' + type;
-      };
-      if (editNote) { ta.value = editNote.text || ''; setType(editNote.noteType || 'retake'); }
-      wrap.querySelectorAll('[data-fb-type]').forEach(b => b.addEventListener('click', () => { setType(b.getAttribute('data-fb-type')); ta.focus(); }));
-      wrap.querySelector('[data-fb-cancel]').addEventListener('click', closePdfFeedbackComposer);
-      const commit = () => {
-        const text = ta.value.trim();
-        if (!text) { closePdfFeedbackComposer(); return; }
-        const editing = state.pdfFeedbackComposer.noteId
-          ? (state.project.revisionNotes || []).find(n => n.id === state.pdfFeedbackComposer.noteId)
-          : null;
-        if (editing) {
-          editing.text = norm(text);
-          editing.noteType = state.pdfFeedbackComposer.noteType;
-          editing.color = editing.noteType === 'fact' ? 'green' : 'red';
-          state.project.audit.push({ at: nowIso(), action: 'edit_revision_note', noteId: editing.id, targetType: 'block', targetId: blockId });
-          markProjectChanged('edit_revision_note_inline');
-        } else {
-          addRevisionNote('block', blockId, state.pdfFeedbackComposer.noteType, text);
-          markProjectChanged('add_revision_note_inline');
+      const wrap = openNoteComposer({
+        targetType: 'block',
+        targetId: blockId,
+        targetText: block ? displayPdfBlockText(block.rawText || block.text || '').slice(0, 40) : blockId,
+        editNoteId,
+        outsideIgnore: '.pdf-feedback-composer, [data-overlay-block]',
+        place: (wrap, layer, layerW, layerH) => {
+          const occupied = Array.from(layer.querySelectorAll('.pdf-feedback-note-stack')).map(el => ({
+            left: parseFloat(el.style.left) || 0,
+            top: parseFloat(el.style.top) || 0,
+            width: (el.offsetWidth / layerW) * 100,
+            height: (el.offsetHeight / layerH) * 100
+          }));
+          return placePdfFeedbackRect(rect, [{ w: (wrap.offsetWidth / layerW) * 100, h: (wrap.offsetHeight / layerH) * 100 }], occupied, pdfFeedbackContentBand());
         }
-        closePdfFeedbackComposer();
-        syncAll(false);
-      };
-      saveBtn.addEventListener('click', commit);
-      ta.addEventListener('keydown', (ev) => {
-        if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) { ev.preventDefault(); commit(); }
-        if (ev.key === 'Escape') { ev.preventDefault(); closePdfFeedbackComposer(); }
       });
-      const onDocDown = (e) => {
-        if (e.target.closest('.pdf-feedback-composer')) return;
-        if (e.target.closest('[data-overlay-block]')) return;
-        closePdfFeedbackComposer();
-      };
-      wrap._outside = onDocDown;
-      setTimeout(() => { document.addEventListener('pointerdown', onDocDown, true); ta.focus(); }, 0);
+      const box = wrap && findOverlayBoxForBlockId(blockId);
+      if (box) box.classList.add('compose-active');
     }
 
     function closeComposerLayer(stateKey, composerSel, activeSel) {
@@ -21404,15 +21019,28 @@
       await writeSettingsStore(SETTINGS_PDF_STORE, store => store.clear());
     }
 
-    async function putSettingsAutosaveSnapshot(reason) {
+    let settingsWriteQueue = Promise.resolve();
+    function queueSettingsWrite(write) {
+      const result = settingsWriteQueue.then(write);
+      settingsWriteQueue = result.catch(() => {});
+      return result;
+    }
+
+    async function putSettingsAutosaveSnapshot(reason, dictionary) {
       if (!settingsAutosaveSupported()) return false;
+      const settings = state.settings;
       const snapshot = compactSettingsForStorage(ensureSettingsShape(settingsSnapshot()));
-      await writeSettingsStore(SETTINGS_AUTOSAVE_STORE, store => store.put({
-        schemaVersion: 'scenario_material_control_settings_autosave_v1',
-        savedAt: nowIso(),
-        reason: reason || 'autosave',
-        settings: snapshot
-      }, SETTINGS_AUTOSAVE_KEY));
+      await queueSettingsWrite(async () => {
+        // Keep work edits from the time of the request and the dictionary committed by the preceding write.
+        snapshot.userDictionary = dictionary || normalizeUserDictionary(settings?.userDictionary);
+        await writeSettingsStore(SETTINGS_AUTOSAVE_STORE, store => store.put({
+          schemaVersion: 'scenario_material_control_settings_autosave_v1',
+          savedAt: nowIso(),
+          reason: reason || 'autosave',
+          settings: snapshot
+        }, SETTINGS_AUTOSAVE_KEY));
+        if (dictionary) settings.userDictionary = dictionary;
+      });
       return true;
     }
 
@@ -21440,7 +21068,7 @@
     async function clearSettingsAutosaveSnapshot() {
       window.clearTimeout(settingsAutosaveTimer);
       if (!settingsAutosaveSupported()) return;
-      await writeSettingsStore(SETTINGS_AUTOSAVE_STORE, store => store.delete(SETTINGS_AUTOSAVE_KEY));
+      await queueSettingsWrite(() => writeSettingsStore(SETTINGS_AUTOSAVE_STORE, store => store.delete(SETTINGS_AUTOSAVE_KEY)));
     }
 
     async function restoreSettingsAutosaveSnapshot() {
@@ -22320,9 +21948,7 @@
       if (!slot || !slot.work) return false;
       await pushProjectRestorePoint('before_restore', { force: true });
       const work = ensureProjectShape(JSON.parse(JSON.stringify(slot.work)));
-      const idx = (state.settings.works || []).findIndex(w => w.workspace && w.workspace.workId === workId);
-      if (idx >= 0) state.settings.works[idx] = work; else state.settings.works.push(work);
-      state.settings.activeWorkId = workId;
+      putActiveWorkInSettings(work);
       state.project = work;
       loadActiveDocumentToInput();
       await restorePdfPreviewFilesForProject(state.project);
@@ -22726,13 +22352,9 @@
       $('editModal').classList.add('active');
     }
 
-    function normalizeDocumentImportVersionMode(options) {
-      return options && options.versionMode === 'new' ? 'new' : 'overwrite';
-    }
-
     async function importJsonOrText(file, options) {
       if (!file) return;
-      const versionMode = normalizeDocumentImportVersionMode(options);
+      const versionMode = options && options.versionMode === 'new' ? 'new' : 'overwrite';
       const drop = options && options.dropElement || $('dropZone');
       if (drop) drop.textContent = `${t('loadSettings')}: ${file.name}`;
       if (/\.json$/i.test(file.name)) {
@@ -22745,10 +22367,7 @@
       try {
         const result = await readDocumentFileSelfContained(file);
         const doc = activeDocument();
-        if (versionMode === 'new' && (doc.sourceConfirmed || (doc.versions || []).length)) {
-          saveActiveDocumentVersionSnapshot(doc);
-          doc.skipPreAnalyzeVersionSnapshot = true;
-        }
+        if (versionMode === 'new' && (doc.sourceConfirmed || (doc.versions || []).length)) saveActiveDocumentVersionSnapshot(doc);
         doc.originalText = result.text;
         doc.rawImportedText = result.markdownSource || result.text;
         doc.markdownSource = result.type === 'md' ? (result.markdownSource || '') : '';
@@ -22771,9 +22390,7 @@
         doc.pdfReviewOptions = {};
         doc.pdfReviewOptions = sourceReviewOptionsForDoc(doc);
         doc.reviewItems = buildSourceReviewItemsForDocument(result.text, doc, doc.pdfReviewOptions);
-        const importedReviewBlocks = result.type === 'md' && result.blocks
-          ? result.blocks
-          : sourceReviewItemsToBlocks(doc.reviewItems, doc);
+        const importedReviewBlocks = sourceReviewItemsToBlocks(doc.reviewItems, doc);
         doc.qualityGate = Object.assign(doc.qualityGate || {}, {
           warnings: result.warning ? [result.warning] : []
         });
@@ -22937,7 +22554,6 @@
     window.__materialDebug = {
       state,
       analyzeScenario,
-      classifyTextToBlocks,
       readDocumentFileSelfContained,
       parseMarkdownDocument,
       markdownColorIsFeedback,
