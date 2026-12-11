@@ -3369,6 +3369,13 @@
         };
         normalized.push(shaped);
       });
+      const joined = /[・･]/;
+      const soloSpeakers = new Set(normalized.map(block => block.speaker).filter(name => name && !joined.test(name)));
+      normalized.forEach((block) => {
+        if (block.speakerNames.length !== 1 || !joined.test(block.speaker)) return;
+        const parts = block.speaker.split(/[・･]+/).filter(Boolean);
+        if (parts.length > 1 && parts.every(part => soloSpeakers.has(part))) block.speakerNames = parts;
+      });
       return normalized;
     }
 
@@ -3427,6 +3434,30 @@
       }
       renumberSourceReviewItems(items);
       return items;
+    }
+
+    function blocksReadAsScript(blocks) {
+      const body = (blocks || []).filter(block => block.zone === 'body');
+      if (body.length < 10) return true;
+      const spoken = body.filter(block => ['dialog', 'monologue', 'narration'].includes(block.type) && block.speaker);
+      const lines = new Map();
+      spoken.forEach(block => lines.set(block.speaker, (lines.get(block.speaker) || 0) + 1));
+      const recurring = spoken.filter(block => lines.get(block.speaker) >= 2).length;
+      return spoken.length >= body.length * 0.1 && recurring >= spoken.length * 0.6;
+    }
+
+    function unifySpeakerWidthVariants(items) {
+      const forms = new Map();
+      const spoken = items.filter(item => item.type === 'dialog' && item.speaker);
+      spoken.forEach((item) => {
+        const key = item.speaker.normalize('NFKC');
+        const counts = forms.get(key) || forms.set(key, new Map()).get(key);
+        counts.set(item.speaker, (counts.get(item.speaker) || 0) + 1);
+      });
+      spoken.forEach((item) => {
+        const counts = forms.get(item.speaker.normalize('NFKC'));
+        if (counts.size > 1) item.speaker = [...counts].sort((a, b) => b[1] - a[1])[0][0];
+      });
     }
 
     function buildSourceReviewItems(text, doc) {
@@ -3612,8 +3643,7 @@
           }
           if (isPdfTransitionMarkerLeadLine(raw)) {
             flushText();
-            const hasTrailingContent = Boolean(norm(raw).replace(new RegExp('^' + PDF_TRANSITION_MARK_CLASS + '{2,}\\s*'), '').trim());
-            pushSourceReviewItem(items, hasTrailingContent && bodyStarted ? 'action' : 'text', page.pageNo, raw, orderRef);
+            pushSourceReviewItem(items, !isTransitionMarkerOnlyLine(raw) && bodyStarted ? 'action' : 'text', page.pageNo, raw, orderRef);
             continue;
           }
           appendBuffered(bodyStarted ? 'action' : 'text', raw);
@@ -3623,6 +3653,7 @@
       mergeSourceReviewActionPageContinuations(items, pages, profile);
       foldTrailingPunctuationAfterQuotedDialogItems(items);
       mergeWrappedSourceReviewActions(items);
+      unifySpeakerWidthVariants(items);
       if (!items.length) pushSourceReviewItem(items, 'text', 1, doc && doc.originalText || text || '', orderRef);
       return items;
     }
@@ -4438,7 +4469,7 @@
     const CAST_SECTION_MENTION_RE = /登場人物|登場キャラ|キャラクター|CAST|モブキャラクター/;
     const CREDIT_ROLE_RE = new RegExp(CREDIT_ROLE_ALT, 'i');
     const FRONT_MATTER_WORD_ONLY_RE = new RegExp('^(?:' + DRAFT_STATUS_ALT + '|' + CREDIT_ROLE_ALT + ')$', 'i');
-    const APP_VERSION = 'v268';
+    const APP_VERSION = 'v272';
     const APP_BUILD_DATE = '2026-12-12';
     const APP_NAME = 'scenario-tool';
 
@@ -4751,6 +4782,7 @@
         renameWork: '作品名を変更',
         deleteWork: '作品を削除',
         workDeletedToast: '作品を削除しました',
+        notScriptToast: '脚本の形式ではないため「その他」として読み込みました。コンテ用JSONには含まれません。文書区分で変更できます',
         versionActiveBadge: '使用中',
         versionApply: 'この版に',
         versionFlyoutTitle: 'バージョン',
@@ -5053,6 +5085,7 @@
         renameWork: '작품명 바꾸기',
         deleteWork: '작품 삭제',
         workDeletedToast: '작품을 삭제했습니다',
+        notScriptToast: '각본 형식이 아니어서 「그 외」로 불러왔습니다. 콘티용 JSON에는 들어가지 않습니다. 문서 구분에서 바꿀 수 있습니다',
         versionActiveBadge: '사용 중',
         versionApply: '이 버전으로',
         versionFlyoutTitle: '버전',
@@ -5355,6 +5388,7 @@
         renameWork: 'Rename Work',
         deleteWork: 'Delete Work',
         workDeletedToast: 'Work deleted',
+        notScriptToast: 'This file does not read as a script, so it was imported as Other and is left out of the storyboard JSON. Change it under Document Type',
         versionActiveBadge: 'In use',
         versionApply: 'Use this',
         versionFlyoutTitle: 'Versions',
@@ -7176,6 +7210,8 @@
       if (!raw) return true;
       if (/(?:フキダシ|吹き出し|吹出し|吹出)$/.test(raw)) return true;
       if (/[、，。！？!?「」『』]/.test(raw)) return true;
+      if (/[（(［\[]$/.test(raw) || SCENE_MARKER_HEAD_RE.test(raw)) return true;
+      if (/(?:^|[^A-Za-zＡ-Ｚａ-ｚ])(?:SE|ＳＥ)$/.test(raw)) return true;
       if (/(?:が|は|を|に|へ|で|と|から|まで|には|では|も|の|しながら|見つつ|弄りながら)$/.test(raw)) return true;
       if (charLen(raw) >= 5 && /(?:た|て)$/.test(raw)) return true;
       return false;
@@ -7457,6 +7493,7 @@
       const hasCompleteDialog = opts.completeDialog && parseDialog(source, profile);
       const hasDialogStart = opts.dialogStart && lineHasDialogStartSignal(source, profile, { includeSpeakerCue: opts.includeSpeakerCue });
       if (hasCompleteDialog || hasDialogStart) return true;
+      if (isTransitionMarkerOnlyLine(source)) return true;
       if (opts.end && isEndMarkerLine(source)) return true;
       if (opts.scene && isSceneHeading(source, profile)) return true;
       if (opts.strongBody && isStrongBodyStart(source, profile)) return true;
@@ -7557,8 +7594,18 @@
       return prepareScenarioLogicalLines(rebuilt, profile);
     }
 
+    function joinGlyphSplitTransitionMarkers(lines) {
+      const output = [];
+      (lines || []).forEach((line) => {
+        const last = output.length - 1;
+        if (/^[×✕＊*]$/.test(line) && last >= 0 && /^[×✕＊*]+$/.test(output[last])) output[last] += line;
+        else output.push(line);
+      });
+      return output;
+    }
+
     function prepareScenarioLogicalLines(lines, profile) {
-      const inlineSplit = splitInlineDialogMarkerLines(lines, profile);
+      const inlineSplit = splitInlineDialogMarkerLines(joinGlyphSplitTransitionMarkers(lines), profile);
       const openDialogSplit = splitLinesWith(inlineSplit, profile, splitEmbeddedOpenDialogStartLine);
       return splitLinesWith(regroupWrappedProseLines(regroupMultilineDialogLines(openDialogSplit, profile), profile), profile, splitEmbeddedDialogLine);
     }
@@ -7686,7 +7733,7 @@
           if (closeIndex < 0) break;
           const headInfo = embeddedDialogHeadBefore(source, cursor, openIndex);
           if (headInfo) {
-            const body = source.slice(openIndex + pair.open.length, closeIndex);
+            const body =source.slice(openIndex + pair.open.length, closeIndex);
             const dialog = headInfo.head + pair.open + body + pair.close;
             if (isLikelyEmbeddedDialogSpeakerHead(headInfo.head, profile, pair) && parseDialog(dialog, profile)) {
               const candidate = { start: headInfo.start, end: closeIndex + pair.close.length, dialog };
@@ -7775,9 +7822,16 @@
       return true;
     }
 
+    function quoteDepth(text, opens, closes) {
+      let depth = 0;
+      for (const ch of String(text || '')) depth += opens.includes(ch) ? 1 : (closes.includes(ch) ? -1 : 0);
+      return depth;
+    }
+
     function regroupWrappedProseLines(lines, profile) {
       const output = [];
       let buffer = '';
+      let insertOpen = false;
       const flush = () => {
         const clean = buffer.trim();
         if (clean) output.push(clean);
@@ -7787,17 +7841,36 @@
         const raw = String(line || '').trim();
         if (!raw) return;
         const protectedLine = lineIsScriptBlockBoundary(raw, profile, { cast: true });
+        const openHeading = output.length && !buffer ? output[output.length - 1] : '';
+        if (!protectedLine && openHeading && /^[^（(「『]{0,12}[）)]$/.test(raw)
+            && quoteDepth(openHeading, '（(', '）)') > 0 && isSceneHeading(openHeading, profile)) {
+          output[output.length - 1] = openHeading + raw;
+          return;
+        }
+        if (insertOpen && !protectedLine) {
+          buffer += '\n' + raw;
+          if (quoteDepth(buffer, '「『', '」』') <= 0) {
+            insertOpen = false;
+            flush();
+          }
+          return;
+        }
+        insertOpen = false;
         if (protectedLine) {
           flush();
           output.push(raw);
           return;
+        }
+        if (/[「『]/.test(raw) && isBodyTextInsertTriggerText(raw)) {
+          flush();
+          insertOpen = quoteDepth(raw, '「『', '」』') > 0;
         }
         if (!buffer) {
           buffer = raw;
         } else {
           buffer += '\n' + raw;
         }
-        if (/[。！？!?」』]$/.test(raw) || charLen(buffer) >= 90) flush();
+        if (!insertOpen && (/[。！？!?」』]$/.test(raw) || charLen(buffer) >= 90)) flush();
       });
       flush();
       return output;
@@ -7912,7 +7985,11 @@
     const PDF_TRANSITION_MARK_CLASS = '[×✕]';
 
     function isPdfTransitionMarkerLeadLine(raw) {
-      return new RegExp('^' + PDF_TRANSITION_MARK_CLASS + '{2,}').test(norm(raw));
+      return new RegExp('^' + PDF_TRANSITION_MARK_CLASS + '{2,}').test(norm(raw)) || isTransitionMarkerOnlyLine(raw);
+    }
+
+    function isTransitionMarkerOnlyLine(raw) {
+      return /^[×✕＊*]{2,}$/.test(norm(raw).replace(/\s+/g, ''));
     }
 
     function isEndMarkerLine(raw, bodyStarted) {
@@ -8080,7 +8157,7 @@
     }
 
     function speakerNameFromClean(clean) {
-      if (/^(SE|ＳＥ|BGM|Ｍ|N|Ｎ|モノローグ|テロップ|字幕|ナレーション)$/i.test(clean)) return '';
+      if (/^(SE|ＳＥ|BGM|Ｍ|N|Ｎ|T|Ｔ|モノローグ|テロップ|字幕|ナレーション)$/i.test(clean)) return '';
       if (isGenericDialogSpeakerName(clean)) return clean;
       if (isDirectDialogSpeakerName(clean)) return clean;
       return normalizeEntityName(clean, 'character');
@@ -9450,7 +9527,7 @@
           return true;
         });
       const profile = createScenarioParserProfile([{ pageNo: pageNo || 1, lines: inputLines }]);
-      const candidateTexts = buildLogicalLines(inputLines, profile)
+      const candidateTexts = buildLogicalLines(inputLines.filter(line => !isTransitionMarkerOnlyLine(line)), profile)
         .filter(line => pdfOverlayLogicalLineIsScriptBodyCandidate(line, profile, pageNo))
         .map(line => normalizePdfCompactTextNfkc(line))
         .filter(Boolean);
@@ -9460,7 +9537,8 @@
         if (!raw || isPdfPageArtifactText(raw, pageNo || line.pageNo || 0) || isPdfDetachedNoteText(raw)) return;
         const compact = normalizePdfCompactTextNfkc(raw);
         if (!compact) return;
-        if (pdfOverlayLogicalLineIsScriptBodyCandidate(raw, profile, pageNo) || candidateTexts.some(text => text.includes(compact))) {
+        if (isTransitionMarkerOnlyLine(raw) || pdfOverlayLogicalLineIsScriptBodyCandidate(raw, profile, pageNo)
+            || candidateTexts.some(text => text.includes(compact))) {
           bodyLineSet.add(line);
         }
       });
@@ -15207,7 +15285,7 @@
       if (isSectionMarkerLine(source)) return false;
       if (isStandaloneStructureMarkerLine(source)) return true;
       if (/^(?:ロゴタイトル|タイトルロゴ|ロゴ|タイトル|サブタイトル|アイキャッチ|テロップ|字幕|画面文字|画面テキスト|文字情報|クレジット)$/.test(source)) return true;
-      if (/^(?:ロゴ|タイトル|サブタイトル|テロップ|字幕|画面文字|画面テキスト|文字情報|クレジット)[：:「『]/.test(source)) return true;
+      if (/^(?:ロゴ|タイトル|サブタイトル|テロップ|字幕|画面文字|画面テキスト|文字情報|クレジット|T|Ｔ)[：:「『]/.test(source)) return true;
       if (/^(?:ロゴタイトル|タイトルロゴ|サブタイトル|アイキャッチ)[：:「『]/.test(source)) return true;
       if (/^[#＃]\s*[0-9０-９]+(?:\s+|「|『).{1,80}$/.test(source)) return true;
       if (/^(?:第\s*[0-9０-９一二三四五六七八九十]+話|EP(?:ISODE)?\.?\s*[0-9０-９]+)[「『]/i.test(source)) return true;
@@ -21794,7 +21872,7 @@
         counts[id] = (counts[id] || 0) + 1;
       });
       return (project.documents || [])
-        .filter(doc => doc.documentKind !== 'project_common' || counts[doc.id])
+        .filter(doc => doc.documentKind === 'episode_script')
         .map((doc) => ({
           id: doc.id || '',
           title: doc.title || '',
@@ -21821,7 +21899,9 @@
     function buildConteJsonPackage(project) {
       project = ensureProjectShape(project);
       const generatedAt = nowIso();
-      const sourceBlocks = conteExportSortedBlocks(project);
+      const scriptDocumentIds = new Set((project.documents || [])
+        .filter(doc => doc.documentKind === 'episode_script').map(doc => doc.id));
+      const sourceBlocks = conteExportSortedBlocks(project).filter(block => scriptDocumentIds.has(block.sourceDocumentId));
       const blocks = [];
       sourceBlocks.forEach((block, index) => {
         const exported = conteExportBlock(block, index, project);
@@ -22391,6 +22471,8 @@
         doc.pdfReviewOptions = sourceReviewOptionsForDoc(doc);
         doc.reviewItems = buildSourceReviewItemsForDocument(result.text, doc, doc.pdfReviewOptions);
         const importedReviewBlocks = sourceReviewItemsToBlocks(doc.reviewItems, doc);
+        const readsAsScript = doc.documentKind !== 'episode_script' || blocksReadAsScript(importedReviewBlocks);
+        if (!readsAsScript) doc.documentKind = 'other';
         doc.qualityGate = Object.assign(doc.qualityGate || {}, {
           warnings: result.warning ? [result.warning] : []
         });
@@ -22412,6 +22494,7 @@
           pages: doc.draftPages || []
         });
         if (drop) drop.textContent = t('dropImported', { title: doc.title || doc.id, file: file.name });
+        if (!readsAsScript) toast(t('notScriptToast'));
       } catch (error) {
         const msg = file.name + ' 読込 エラー: ' + (error && error.message ? error.message : error);
         if (drop) drop.textContent = msg;
