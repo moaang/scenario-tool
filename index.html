@@ -3816,20 +3816,22 @@
         .trim();
     }
 
-    function pdfJsStableBodyCutLineFromCandidates(candidates, pageCount) {
-      const values = (candidates || [])
-        .map(value => Number(value))
-        .filter(value => Number.isFinite(value) && value >= 45 && value <= 96)
-        .sort((a, b) => a - b);
-      if (values.length < 2) return null;
-      const clusters = pdfJsLinePositionClusters(values.map(value => ({ value })), 'value', 2.4)
+    // One body line for the whole document: the largest tight cluster of per-page candidates, if enough pages agree.
+    // Ties go to the tighter cluster, then toward the page edge the line guards (lower for the cut, upper for the top).
+    function pdfJsStableLineFromCandidates(candidates, { min, max, tolerance, required, edge }) {
+      const values = (candidates || []).map(Number).filter(value => Number.isFinite(value) && value >= min && value <= max);
+      const clusters = pdfJsLinePositionClusters(values.map(value => ({ value })), 'value', tolerance)
         .map(cluster => ({ center: cluster.center, values: cluster.entries.map(entry => entry.value) }));
-      clusters.sort((a, b) => b.values.length - a.values.length || pdfNumberRange(a.values) - pdfNumberRange(b.values) || b.center - a.center);
-      const required = pdfRequiredBodyCutCandidateCount(pageCount);
+      clusters.sort((a, b) => b.values.length - a.values.length || pdfNumberRange(a.values) - pdfNumberRange(b.values)
+        || (edge === 'bottom' ? b.center - a.center : a.center - b.center));
       if (!clusters[0] || clusters[0].values.length < required) return null;
       const selected = clusters[0].values.slice().sort((a, b) => a - b);
-      const median = selected[Math.floor(selected.length / 2)];
-      return Math.round(median * 100) / 100;
+      return Math.round(selected[Math.floor(selected.length / 2)] * 100) / 100;
+    }
+
+    function pdfJsStableBodyCutLineFromCandidates(candidates, pageCount) {
+      return pdfJsStableLineFromCandidates(candidates,
+        { min: 45, max: 96, tolerance: 2.4, required: pdfRequiredBodyCutCandidateCount(pageCount), edge: 'bottom' });
     }
 
     function pdfRequiredBodyCutCandidateCount(pageCount) {
@@ -3926,27 +3928,9 @@
     }
 
     function pdfJsStableBodyTopLineFromCandidates(values, pageCount) {
-      const nums = (values || [])
-        .map(value => Number(value))
-        .filter(value => Number.isFinite(value) && value >= 12 && value <= 56);
-      if (!nums.length) return null;
-      const clusters = [];
-      nums.forEach((value) => {
-        let cluster = clusters.find(entry => Math.abs(entry.center - value) <= 1.25);
-        if (!cluster) {
-          cluster = { center: value, values: [] };
-          clusters.push(cluster);
-        }
-        cluster.values.push(value);
-        cluster.center = cluster.values.reduce((sum, next) => sum + next, 0) / cluster.values.length;
-      });
-      clusters.sort((a, b) => b.values.length - a.values.length || pdfNumberRange(a.values) - pdfNumberRange(b.values) || a.center - b.center);
       const total = Math.max(1, Number(pageCount) || 1);
-      const required = Math.max(pdfRequiredBodyCutCandidateCount(total), Math.ceil(total * 0.35));
-      if (!clusters[0] || clusters[0].values.length < required) return null;
-      const selected = clusters[0].values.slice().sort((a, b) => a - b);
-      const median = selected[Math.floor(selected.length / 2)];
-      return Math.round(median * 100) / 100;
+      return pdfJsStableLineFromCandidates(values, { min: 12, max: 56, tolerance: 1.25,
+        required: Math.max(pdfRequiredBodyCutCandidateCount(total), Math.ceil(total * 0.35)), edge: 'top' });
     }
 
     function pdfJsLinePositionClusters(entries, field, tolerance) {
@@ -6230,7 +6214,7 @@
       const cleanItems = (items || []).filter(item => item && item.text && item.text !== ' ');
       if (!cleanItems.length) return { bodyLines: [], annotations: [] };
       const colorNoteItems = cleanItems.filter(isPdfBlueTextItem);
-      const colorAnnotations = pdfAnnotationsFromColorItems(colorNoteItems);
+      const colorAnnotations = pdfAnnotationsFromItems(colorNoteItems, { id: 'pdf-color-note-001', role: 'blue_comment', trigger: 'color' });
       const majorityBlue = colorNoteItems.length && colorNoteItems.length >= cleanItems.length * 0.5;
       const detachedNoteItems = cleanItems.filter(item => isPdfDetachedNoteText(item.text));
       const detachedAnnotations = pdfAnnotationsFromItems(detachedNoteItems,
@@ -6349,10 +6333,6 @@
         if (text && body.includes(text) && isPdfColorNoteAnnotation(note)) return false;
         return !text || text.length < 8 || !body.includes(text);
       });
-    }
-
-    function pdfAnnotationsFromColorItems(items) {
-      return pdfAnnotationsFromItems(items, { id: 'pdf-color-note-001', role: 'blue_comment', trigger: 'color' });
     }
 
     function pdfAnnotationsFromItems(items, meta) {
@@ -10753,16 +10733,12 @@
       return { type, zone, assignableToCut, assignDefault, confidence, evidence: evidence || [], warnings: warnings || (confidence < LOW_CONFIDENCE_THRESHOLD ? ['manual review recommended'] : []) };
     }
 
-    function castSectionClassification() {
-      return classification('cast_section', 'cast_list', false, 'none', 0.94, ['cast section marker'], []);
-    }
-
     function isCastListTrailerLine(value) {
       return /^(?:ほか|他|その他|等|など)$/.test(String(value || '').trim());
     }
 
     function classifyFront(raw, score) {
-      if (isCastSectionLine(raw)) return castSectionClassification();
+      if (isCastSectionLine(raw)) return classification('cast_section', 'cast_list', false, 'none', 0.94, ['cast section marker'], []);
       if (isCastListTrailerLine(raw)) {
         return classification('cast_entry', 'cast_list', false, 'none', 0.7, ['cast list trailer'], []);
       }
@@ -13261,7 +13237,7 @@
 
     // Source: src/app.js
     'use strict';
-    const APP_VERSION = 'v275';
+    const APP_VERSION = 'v277';
     const APP_BUILD_DATE = '2026-12-12';
     const APP_NAME = 'scenario-tool';
 
@@ -22679,40 +22655,6 @@
     wire();
     setAppVersionChrome();
     initializeApp();
-    window.__materialDebug = {
-      state,
-      analyzeScenario,
-      readDocumentFileSelfContained,
-      parseMarkdownDocument,
-      markdownColorIsFeedback,
-      pdfJsTextItemsFromContent,
-      pdfTextItemsForPage,
-      groupPdfJsTextItemsToOverlayLines,
-      pdfOverlayDetectedScriptBodyVerticalBand,
-      splitPdfJsOverlayLinesForBodyAndAnnotations,
-      createPdfOverlayBodyCandidateContext,
-      mergeDetachedPdfBodyLines,
-      stripPdfJsLineGuideNumberItems,
-      buildSourceReviewItems,
-      sourceReviewItemsToBlocks,
-      finalizeImportedBlocks,
-      createPdfItemTextMatcher,
-      inferOverlayRectFromPdfText,
-      markPdfItemMatchUsed,
-      pdfJsPageOperatorSignals,
-      pdfJsStableBodyCutLineFromCandidates,
-      pdfJsStableBodyTopLineFromCandidates,
-      splitPdfGuideLinesForOverlayMatching,
-      compactPdfItemRectForLine,
-      alignPdfVerticalFragmentRectsForLine,
-      rectForPdfMatchedItems,
-      compactPdfItemUnionRect,
-      activeDocument,
-      normalizePdfCompactTextNfkc,
-      normalizePdfCoordinateMatchText,
-      isNumberedRoleCharacterName,
-      pdfScriptBodyReviewTextFromDraftPages
-    };
 </script>
 
 </body></html>
