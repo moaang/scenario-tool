@@ -9088,8 +9088,6 @@
           locationName: block.locationName || '',
           timeOfDay: block.timeOfDay || '',
           scenePart: block.scenePart || '',
-          assignableToCut: Boolean(block.assignableToCut),
-          assignDefault: block.assignDefault || 'none',
           currentScene: block.currentScene || block.locationName || '',
           linkedEntityIds: (block.linkedEntityIds || []).slice(),
           revisionNoteIds: (block.revisionNoteIds || []).slice(),
@@ -9505,8 +9503,6 @@
           type: 'unknown',
           zone: MANUAL_REVIEW_ZONE,
           text: raw,
-          assignableToCut: false,
-          assignDefault: 'none',
           confidence: SOURCE_REVIEW_BLOCK_CONFIDENCE.default,
           evidence: ['source review confirmed'],
           warnings: []
@@ -9549,8 +9545,6 @@
           pushBlock(item, sourceReviewItemText(item), {
             type: 'pdf_note',
             zone: 'page_metadata',
-            assignableToCut: false,
-            assignDefault: 'none',
             confidence: SOURCE_REVIEW_BLOCK_CONFIDENCE.pdf_note,
             evidence: ['source review pdf note']
           });
@@ -9587,8 +9581,6 @@
             openQuote: item.openQuote || '',
             closeQuote: item.closeQuote || '',
             characterName: item.speaker || '',
-            assignableToCut: true,
-            assignDefault: 'dialog',
             confidence: SOURCE_REVIEW_BLOCK_CONFIDENCE.dialog,
             evidence: ['source review dialog']
           });
@@ -9600,8 +9592,6 @@
             pushBlock(item, sceneRaw, {
               type: 'section_marker',
               zone: 'body',
-              assignableToCut: true,
-              assignDefault: 'action',
               scenePart: partMarkerLabel(sceneRaw),
               confidence: SOURCE_REVIEW_BLOCK_CONFIDENCE.section_marker,
               evidence: ['source review part marker']
@@ -9611,8 +9601,6 @@
           pushBlock(item, sceneRaw, {
             type: 'scene_heading',
             zone: 'body',
-            assignableToCut: true,
-            assignDefault: 'action',
             confidence: SOURCE_REVIEW_BLOCK_CONFIDENCE.scene_heading,
             evidence: ['source review scene']
           });
@@ -9622,8 +9610,6 @@
           pushBlock(item, item.text || sourceReviewItemText(item), {
             type: 'action',
             zone: 'body',
-            assignableToCut: true,
-            assignDefault: 'action',
             confidence: SOURCE_REVIEW_BLOCK_CONFIDENCE.action,
             evidence: ['source review action']
           });
@@ -9633,8 +9619,6 @@
           pushBlock(item, sourceReviewItemText(item), {
             type: 'end_marker',
             zone: 'body_end',
-            assignableToCut: false,
-            assignDefault: 'none',
             confidence: SOURCE_REVIEW_BLOCK_CONFIDENCE.end_marker,
             evidence: ['source review end marker']
           });
@@ -9648,8 +9632,6 @@
           pushBlock(item, sourceReviewItemText(item), {
             type: 'pdf_note',
             zone: 'page_metadata',
-            assignableToCut: false,
-            assignDefault: 'none',
             confidence: SOURCE_REVIEW_BLOCK_CONFIDENCE.pdf_note,
             evidence: ['source review note']
           });
@@ -9659,8 +9641,6 @@
           pushBlock(item, sourceReviewItemText(item), {
             type: 'pdf_link',
             zone: 'page_metadata',
-            assignableToCut: false,
-            assignDefault: 'none',
             confidence: SOURCE_REVIEW_BLOCK_CONFIDENCE.pdf_link,
             evidence: ['source review link']
           });
@@ -9671,8 +9651,6 @@
           pushBlock(item, reviewText, {
             type: 'appendix_text',
             zone: 'appendix',
-            assignableToCut: false,
-            assignDefault: 'none',
             confidence: SOURCE_REVIEW_BLOCK_CONFIDENCE.appendix_text,
             evidence: ['source review appendix text']
           });
@@ -9689,8 +9667,6 @@
           pushBlock(item, reviewText, {
             type: 'body_text',
             zone: 'body',
-            assignableToCut: false,
-            assignDefault: 'none',
             confidence: SOURCE_REVIEW_BLOCK_CONFIDENCE.body_text,
             evidence: ['source review body text']
           });
@@ -9702,8 +9678,6 @@
           : (textIsFront ? 'front_matter' : 'manual_text');
         pushBlock(item, reviewText, Object.assign({}, frontClass, {
           zone: frontZone,
-          assignableToCut: false,
-          assignDefault: 'none',
           evidence: [textIsFront ? 'source review front text' : 'source review text']
         }));
       });
@@ -10152,8 +10126,6 @@
         locationName: classification.locationName || '',
         timeOfDay: classification.timeOfDay || '',
         scenePart: classification.scenePart || '',
-        assignableToCut: Boolean(classification.assignableToCut),
-        assignDefault: classification.assignDefault || 'none',
         currentScene: classification.currentScene || '',
         linkedEntityIds: [],
         revisionNoteIds: [],
@@ -10728,8 +10700,8 @@
       return output;
     }
 
-    function classification(type, zone, assignableToCut, assignDefault, confidence, evidence, warnings) {
-      return { type, zone, assignableToCut, assignDefault, confidence, evidence: evidence || [], warnings: warnings || (confidence < LOW_CONFIDENCE_THRESHOLD ? ['manual review recommended'] : []) };
+    function classification(type, zone, confidence, evidence, warnings) {
+      return { type, zone, confidence, evidence: evidence || [], warnings: warnings || (confidence < LOW_CONFIDENCE_THRESHOLD ? ['manual review recommended'] : []) };
     }
 
     function isCastListTrailerLine(value) {
@@ -10737,9 +10709,9 @@
     }
 
     function classifyFront(raw, score) {
-      if (isCastSectionLine(raw)) return classification('cast_section', 'cast_list', false, 'none', 0.94, ['cast section marker'], []);
+      if (isCastSectionLine(raw)) return classification('cast_section', 'cast_list', 0.94, ['cast section marker'], []);
       if (isCastListTrailerLine(raw)) {
-        return classification('cast_entry', 'cast_list', false, 'none', 0.7, ['cast list trailer'], []);
+        return classification('cast_entry', 'cast_list', 0.7, ['cast list trailer'], []);
       }
       let type = 'front_title';
       if (/第\s*[0-9０-９一二三四五六七八九十]+\s*話|#\s*[0-9０-９]+/.test(raw)) type = 'front_episode';
@@ -10748,7 +10720,7 @@
       else if (/\d{4}[./年]\d{1,2}|\d{6}/.test(raw)) type = 'front_date';
       else if (/ペラ|二百字換算|八百字換算|枚/.test(raw)) type = 'front_page_count_note';
       else if (/※|＊|テーマ|メモ/.test(raw)) type = 'front_summary';
-      return classification(type, 'front_matter', false, 'none', Math.min(0.92, 0.48 + score * 0.055), ['front matter score'], []);
+      return classification(type, 'front_matter', Math.min(0.92, 0.48 + score * 0.055), ['front matter score'], []);
     }
 
     function frontScore(raw, pageNo, lineIndex, profile) {
@@ -11180,7 +11152,6 @@
           seenCastSection = true;
           block.zone = 'cast_list';
           block.type = block.type === 'cast_section' ? block.type : 'cast_section';
-          block.assignableToCut = false;
           return;
         }
         if (inCast) {
@@ -11192,7 +11163,6 @@
             block.characterGender = block.characterGender || profile.gender || '';
             block.characterAge = block.characterAge || profile.age || '';
             block.characterProfile = Object.assign({}, block.characterProfile || {}, profile);
-            block.assignableToCut = false;
             block.meta.evidence = uniq((block.meta.evidence || []).concat(['cast list reinforced']));
             return;
           } else if (isStrongBodyStart(text) || parseDialog(text)) {
@@ -11201,7 +11171,6 @@
           } else if (isCastDescriptionLine(text)) {
             block.zone = 'cast_list';
             block.type = 'cast_note';
-            block.assignableToCut = false;
             block.characterName = '';
             block.meta.evidence = uniq((block.meta.evidence || []).concat(['cast description reinforced']));
             return;
@@ -11232,7 +11201,6 @@
       block.characterGender = block.characterGender || profile.gender || '';
       block.characterAge = block.characterAge || profile.age || '';
       block.characterProfile = Object.assign({}, block.characterProfile || {}, profile);
-      block.assignableToCut = false;
       block.meta.confidence = Math.max(block.meta.confidence || 0, confidence);
       block.meta.evidence = uniq((block.meta.evidence || []).concat(['front cast']));
     }
@@ -13611,7 +13579,7 @@
 
     // Source: src/app.js
     'use strict';
-    const APP_VERSION = 'v281';
+    const APP_VERSION = 'v283';
     const APP_BUILD_DATE = '2026-12-12';
     const APP_NAME = 'scenario-tool';
 
@@ -22070,8 +22038,6 @@
         characterName: kind === 'dialog' ? cleanTitle : '',
         locationName: kind === 'scene_heading' || kind === 'place' ? cleanTitle : '',
         timeOfDay: '',
-        assignableToCut: kind === 'dialog' || kind === 'action' || kind === 'scene_heading',
-        assignDefault: kind === 'dialog' ? 'dialog' : 'action',
         currentScene: kind === 'scene_heading' || kind === 'place' ? cleanTitle : '',
         linkedEntityIds: entity ? [entity.id] : [],
         revisionNoteIds: [],
