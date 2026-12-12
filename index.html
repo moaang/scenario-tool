@@ -2538,7 +2538,6 @@
           <div class="output-actions">
             <button id="copyShareBtnInline" class="primary" data-requires-project="" data-i18n="copyStructuredText">구조화 텍스트 복사</button>
             <button id="downloadTextBtn" data-requires-project="" data-i18n="downloadTxt">TXT 다운로드</button>
-            <button id="downloadConteJsonBtn" data-requires-project="" data-i18n="downloadConteJson">콘티용 JSON 다운로드</button>
           </div>
           <div class="note"><strong data-i18n="settingsDataLabel">설정 데이터</strong></div>
           <textarea id="jsonOutput" class="json-textarea" readonly=""></textarea>
@@ -12778,8 +12777,8 @@
       return source;
     }
 
-    // Source: src/conte-package.js
-    // Blocks -> roster -> conte package. No screen and no app state: a host passes what it owns.
+    // Source: src/roster.js
+    // Blocks -> roster (characters, places, organizations) on the project passed in. No screen and no app state.
 
     function entityExcludedFromMaterials(entity) {
       return Boolean(entity && entity.excludedFromMaterials);
@@ -13151,355 +13150,6 @@
       };
       project.settingClaims.push(claim);
       return claim;
-    }
-
-    function conteExportProjectTitle(project) {
-      const p = project || {};
-      const meta = p.project || {};
-      const workspace = p.workspace || {};
-      return norm(meta.savedProjectTitle || workspace.title || meta.title || 'untitled');
-    }
-
-    function conteExportDocumentById(project, id) {
-      return (project && project.documents || []).find(doc => doc.id === id) || null;
-    }
-
-    function conteExportSortedBlocks(project, docOrder) {
-      const docRank = id => (docOrder.has(id) ? docOrder.get(id) : docOrder.size);
-      return (project && project.sourceBlocks || []).slice().sort((a, b) => {
-        const docA = String(a.sourceDocumentId || '');
-        const docB = String(b.sourceDocumentId || '');
-        if (docA !== docB) return docRank(docA) - docRank(docB) || docA.localeCompare(docB);
-        return (Number(a.pageNo) || 0) - (Number(b.pageNo) || 0)
-          || (Number(a.globalOrder || a.order) || 0) - (Number(b.globalOrder || b.order) || 0);
-      });
-    }
-
-    function conteExportBlockType(block) {
-      const type = block && block.type || '';
-      if (type === 'body_text') return 'action';
-      if (['section_marker', 'scene_heading', 'action', 'dialog', 'narration', 'telop', 'monologue', 'transition', 'sound_cue', 'music_cue'].includes(type)) return type;
-      return '';
-    }
-
-    function conteExportIsDialogueType(type) {
-      return ['dialog', 'narration', 'telop', 'monologue'].includes(type);
-    }
-
-    function conteExportAssignDefault(type) {
-      return conteExportIsDialogueType(type) ? 'dialog' : 'action';
-    }
-
-    function conteExportableSourceBlock(block) {
-      if (!block) return false;
-      const conteType = conteExportBlockType(block);
-      if (!conteType) return false;
-      if (['page_metadata', 'front_matter', 'cast_list', 'body_end'].includes(block.zone)) return false;
-      const text = String(block.text || block.normalizedText || block.rawText || '').trim();
-      if (!text) return false;
-      return block.zone === 'body' || Boolean(block.assignableToCut);
-    }
-
-    const CONTE_META_LIST_LIMIT = 8;
-
-    function conteExportBlockMeta(block) {
-      const meta = block && block.meta || {};
-      const confidence = Number(meta.confidence != null ? meta.confidence : block && block.confidence);
-      return {
-        confidence: Number.isFinite(confidence) ? confidence : 0,
-        evidence: Array.isArray(meta.evidence) ? meta.evidence.slice(0, CONTE_META_LIST_LIMIT) : [],
-        warnings: Array.isArray(meta.warnings) ? meta.warnings.slice(0, CONTE_META_LIST_LIMIT) : []
-      };
-    }
-
-    function conteExportBlock(block, index, project) {
-      if (!conteExportableSourceBlock(block)) return null;
-      const conteType = conteExportBlockType(block);
-      const doc = conteExportDocumentById(project, block.sourceDocumentId);
-      const text = String(block.text || block.normalizedText || block.rawText || '').trim();
-      const rawText = String(block.rawText || block.text || '').trim();
-      const pageNo = Number(block.pageNo) || 1;
-      const order = Number(block.order || block.orderOnPage || index + 1) || index + 1;
-      const out = {
-        id: block.id || ('conte-b' + pad(index + 1, 4)),
-        sourceBlockId: block.id || '',
-        sourceReviewItemId: block.reviewItemId || '',
-        sourceDocumentId: block.sourceDocumentId || '',
-        sourceDocumentTitle: doc && (doc.title || doc.id) || '',
-        sourceFileName: doc && doc.importedFileName || block.sourceFileName || '',
-        pageNo,
-        order,
-        orderOnPage: Number(block.orderOnPage || order) || order,
-        globalOrder: Number(block.globalOrder || order) || order,
-        type: conteType,
-        sourceType: block.type || '',
-        zone: 'body',
-        text,
-        rawText,
-        normalizedText: norm(text),
-        currentScene: block.currentScene || '',
-        locationName: block.locationName || '',
-        timeOfDay: block.timeOfDay || '',
-        scenePart: block.scenePart || '',
-        assignableToCut: true,
-        assignDefault: conteExportAssignDefault(conteType),
-        meta: conteExportBlockMeta(block)
-      };
-      if (conteExportIsDialogueType(conteType)) {
-        out.speaker = block.speaker || block.characterName || '';
-        out.speakerNames = Array.isArray(block.speakerNames) ? block.speakerNames.slice() : splitDialogSpeakerNames(out.speaker);
-        out.modifier = block.modifier || '';
-        out.modifierRaw = block.modifierRaw || '';
-        out.dialogMode = block.dialogMode || (conteType === 'monologue' ? 'monologue' : (conteType === 'narration' ? 'narration' : ''));
-        out.characterName = block.characterName || out.speaker || '';
-        out.openQuote = block.openQuote || '';
-        out.closeQuote = block.closeQuote || '';
-        if (block.characterGender || block.characterAge) {
-          out.characterProfileHint = {
-            gender: block.characterGender || '',
-            age: block.characterAge || ''
-          };
-        }
-      }
-      return out;
-    }
-
-    function conteMergeSourceRefs(current, refs) {
-      return uniq((current || []).concat(refs || []).map(ref => String(ref || '')).filter(Boolean));
-    }
-
-    function conteMergePages(current, pages) {
-      return uniq((current || []).concat(pages || []).map(page => Number(page)).filter(page => Number.isFinite(page) && page > 0))
-        .sort((a, b) => a - b);
-    }
-
-    function conteMergeNamed(map, name, patch, shape) {
-      const clean = String(name || '').trim();
-      if (!clean) return null;
-      const key = clean;
-      if (!map.has(key)) {
-        const seed = { name: clean, aliases: [] };
-        shape.scalars.forEach((field) => { seed[field] = ''; });
-        seed.sourceRefs = [];
-        seed.pages = [];
-        shape.lists.forEach((field) => { seed[field] = []; });
-        seed[shape.counter] = 0;
-        seed.confidence = 0;
-        map.set(key, seed);
-      }
-      const item = map.get(key);
-      patch = patch || {};
-      item.aliases = uniq((item.aliases || []).concat(patch.aliases || []).filter(alias => alias && alias !== item.name));
-      shape.scalars.forEach((field) => { if (!item[field] && patch[field]) item[field] = patch[field]; });
-      item.sourceRefs = conteMergeSourceRefs(item.sourceRefs, patch.sourceRefs || []);
-      item.pages = conteMergePages(item.pages, patch.pages || []);
-      shape.lists.forEach((field) => { item[field] = uniq((item[field] || []).concat(patch[field] || []).filter(Boolean)); });
-      item[shape.counter] += Number(patch[shape.counter] || 0);
-      item.confidence = Math.max(Number(item.confidence) || 0, Number(patch.confidence) || 0);
-      return item;
-    }
-
-    const CONTE_CHARACTER_SHAPE = { scalars: ['gender', 'age', 'sourceDocumentId', 'scope', 'status', 'authority'], lists: [], counter: 'dialogCount' };
-
-    const CONTE_PLACE_SHAPE = { scalars: ['sourceDocumentId', 'scope', 'status', 'authority'], lists: ['timeOfDayCandidates'], counter: 'sceneCount' };
-
-    function conteMergeCharacter(map, name, patch) {
-      return conteMergeNamed(map, name, patch, CONTE_CHARACTER_SHAPE);
-    }
-
-    function conteExportCharacters(project, blocks) {
-      const map = new Map();
-      (project.entities || []).filter(e => e.type === 'character' && !entityExcludedFromMaterials(e)).forEach((entity) => {
-        conteMergeCharacter(map, entity.name, {
-          aliases: entity.aliases || [],
-          gender: entity.gender || '',
-          age: entity.age || '',
-          sourceDocumentId: entity.sourceDocumentId || '',
-          scope: entity.scope || '',
-          status: entity.status || '',
-          authority: entity.authority || '',
-          sourceRefs: entity.sourceRefs || [],
-          confidence: entity.confidence || 0
-        });
-      });
-      (project.sourceBlocks || []).filter(block => block.type === 'cast_entry').forEach((block) => {
-        const profile = block.characterProfile || {};
-        conteMergeCharacter(map, block.characterName || profile.name, {
-          gender: block.characterGender || profile.gender || '',
-          age: block.characterAge || profile.age || '',
-          sourceDocumentId: block.sourceDocumentId || '',
-          sourceRefs: [block.id],
-          pages: [block.pageNo],
-          confidence: block.meta && block.meta.confidence || SOURCE_REVIEW_BLOCK_CONFIDENCE.cast_entry
-        });
-      });
-      (blocks || []).forEach((block) => {
-        if (!conteExportIsDialogueType(block.type)) return;
-        const names = uniq((block.speakerNames && block.speakerNames.length ? block.speakerNames : [block.characterName || block.speaker || '']).map(norm).filter(Boolean));
-        names.forEach((name) => {
-          conteMergeCharacter(map, name, {
-            gender: names.length === 1 && block.characterProfileHint && block.characterProfileHint.gender || '',
-            age: names.length === 1 && block.characterProfileHint && block.characterProfileHint.age || '',
-            sourceDocumentId: block.sourceDocumentId || '',
-            sourceRefs: [block.sourceBlockId || block.id],
-            pages: [block.pageNo],
-            dialogCount: 1,
-            confidence: block.meta && block.meta.confidence || 0
-          });
-        });
-      });
-      return Array.from(map.values())
-        .filter(item => item.name)
-        .map((item) => {
-          const profileHint = {};
-          if (item.gender) profileHint.gender = item.gender;
-          if (item.age) profileHint.age = item.age;
-          return Object.assign({}, item, { profileHint });
-        })
-        .sort((a, b) => (b.dialogCount - a.dialogCount) || a.name.localeCompare(b.name));
-    }
-
-    function conteMergePlace(map, name, patch) {
-      return conteMergeNamed(map, name, patch, CONTE_PLACE_SHAPE);
-    }
-
-    function conteExportPlaces(project, blocks) {
-      const map = new Map();
-      (project.entities || []).filter(e => e.type === 'place' && !entityExcludedFromMaterials(e)).forEach((entity) => {
-        conteMergePlace(map, entity.name, {
-          aliases: entity.aliases || [],
-          sourceDocumentId: entity.sourceDocumentId || '',
-          scope: entity.scope || '',
-          status: entity.status || '',
-          authority: entity.authority || '',
-          sourceRefs: entity.sourceRefs || [],
-          confidence: entity.confidence || 0
-        });
-      });
-      (blocks || []).forEach((block) => {
-        if (!block.locationName) return;
-        conteMergePlace(map, block.locationName, {
-          sourceDocumentId: block.sourceDocumentId || '',
-          sourceRefs: [block.sourceBlockId || block.id],
-          pages: [block.pageNo],
-          timeOfDayCandidates: block.timeOfDay ? [block.timeOfDay] : [],
-          sceneCount: block.type === 'scene_heading' ? 1 : 0,
-          confidence: block.meta && block.meta.confidence || 0
-        });
-      });
-      return Array.from(map.values())
-        .filter(item => item.name)
-        .sort((a, b) => (b.sceneCount - a.sceneCount) || a.name.localeCompare(b.name));
-    }
-
-    function conteExportDocuments(project, blocks) {
-      const counts = {};
-      (blocks || []).forEach((block) => {
-        const id = block.sourceDocumentId || '';
-        counts[id] = (counts[id] || 0) + 1;
-      });
-      return (project.documents || [])
-        .filter(doc => doc.documentKind === 'episode_script')
-        .map((doc) => ({
-          id: doc.id || '',
-          title: doc.title || '',
-          kind: doc.documentKind || '',
-          episode: doc.episode || '',
-          importedFileName: doc.importedFileName || '',
-          draftSourceType: doc.draftSourceType || '',
-          sourceStatus: doc.sourceStatus || '',
-          exportedBlockCount: counts[doc.id] || 0
-        }));
-    }
-
-    function conteExportSkippedBlockSummary(project, exportedBlocks) {
-      const exported = new Set((exportedBlocks || []).map(block => block.sourceBlockId || block.id));
-      const summary = {};
-      (project.sourceBlocks || []).forEach((block) => {
-        if (exported.has(block.id)) return;
-        const key = (block.type || 'unknown') + '/' + (block.zone || 'unknown');
-        summary[key] = (summary[key] || 0) + 1;
-      });
-      return summary;
-    }
-
-    // host.documentOrder: Map of document id -> rank in the host's document tree. host.generatorName: who built it.
-    function buildConteJsonPackage(project, host) {
-      const generatedAt = nowIso();
-      const scriptDocumentIds = new Set((project.documents || [])
-        .filter(doc => doc.documentKind === 'episode_script').map(doc => doc.id));
-      const sourceBlocks = conteExportSortedBlocks(project, host.documentOrder).filter(block => scriptDocumentIds.has(block.sourceDocumentId));
-      const blocks = [];
-      sourceBlocks.forEach((block, index) => {
-        const exported = conteExportBlock(block, index, project);
-        if (exported) blocks.push(exported);
-      });
-      return {
-        format: 'scenario_to_conte_package',
-        schemaVersion: 1,
-        generator: {
-          name: host.generatorName || 'scenario-core',
-          generatedAt,
-          app: 'scenario_material_control_layer'
-        },
-        project: {
-          title: conteExportProjectTitle(project),
-          episode: project.project && project.project.episode || '',
-          language: project.project && project.project.language || '',
-          activeDocumentId: project.activeDocumentId || ''
-        },
-        documents: conteExportDocuments(project, blocks),
-        blocks,
-        characters: conteExportCharacters(project, blocks),
-        places: conteExportPlaces(project, blocks),
-        diagnostics: {
-          sourceBlockCount: sourceBlocks.length,
-          exportedBlockCount: blocks.length,
-          skippedBlockCount: Math.max(0, sourceBlocks.length - blocks.length),
-          skippedBlockSummary: conteExportSkippedBlockSummary(project, blocks),
-          omittedByDesign: [
-            'material_cards',
-            'setting_claims',
-            'revision_notes',
-            'pdf_overlay_rects',
-            'pdf_page_spans',
-            'pdf_text_items',
-            'source_review_raw_dump',
-            'voicevox_profiles'
-          ]
-        }
-      };
-    }
-
-    // File -> conte package with no screen: the entry another app (MoArt) calls. One document, read as is.
-    // readsAsScript false means the reading found no script shape (plot, outline); the host decides what to do.
-    async function buildContePackageFromFile(file, host) {
-      const result = await readDocumentFileSelfContained(file);
-      const doc = { id: 'doc-001', title: '', episode: '', documentKind: 'episode_script', versions: [], qualityGate: {} };
-      const project = {
-        project: { title: '', episode: '', language: 'ja-ko-mixed' },
-        activeDocumentId: doc.id,
-        documents: [doc],
-        sourceBlocks: [],
-        entities: [],
-        settingClaims: [],
-        revisionNotes: []
-      };
-      const reviewBlocks = applyImportedSourceToDocument(doc, result, file.name);
-      const readsAsScript = blocksReadAsScript(reviewBlocks);
-      project.sourceBlocks = finalizeImportedBlocks(reviewBlocks, doc);
-      const meta = extractProjectMeta(project.sourceBlocks);
-      doc.title = meta.title || String(file.name || '').replace(/\.[^.]+$/, '') || 'untitled';
-      doc.episode = String(meta.episode || '').replace(/[^0-9]/g, '') || meta.episode || '';
-      doc.sourceStatus = 'confirmed';
-      project.project.title = doc.title;
-      project.project.episode = doc.episode;
-      extractEntities(project, host && host.dictionaryEntries);
-      return {
-        readsAsScript,
-        warning: result.warning || '',
-        package: buildConteJsonPackage(project, { generatorName: host && host.generatorName, documentOrder: new Map([[doc.id, 0]]) })
-      };
     }
 
     // Source: src/reader.js
@@ -13961,7 +13611,7 @@
 
     // Source: src/app.js
     'use strict';
-    const APP_VERSION = 'v279';
+    const APP_VERSION = 'v281';
     const APP_BUILD_DATE = '2026-12-12';
     const APP_NAME = 'scenario-tool';
 
@@ -14063,7 +13713,6 @@
         shareTextLabel: 'LLM/作業者共有用の構造化テキスト',
         copyStructuredText: '構造化テキストをコピー',
         downloadTxt: 'TXTダウンロード',
-        downloadConteJson: 'コンテ用JSONダウンロード',
         settingsDataLabel: '設定データ',
         edit: '編集',
         close: '閉じる',
@@ -14274,7 +13923,7 @@
         renameWork: '作品名を変更',
         deleteWork: '作品を削除',
         workDeletedToast: '作品を削除しました',
-        notScriptToast: '脚本の形式ではないため「その他」として読み込みました。コンテ用JSONには含まれません。文書区分で変更できます',
+        notScriptToast: '脚本の形式ではないため「その他」として読み込みました。文書区分で変更できます',
         versionActiveBadge: '使用中',
         versionApply: 'この版に',
         versionFlyoutTitle: 'バージョン',
@@ -14367,7 +14016,6 @@
         shareTextLabel: 'LLM/작업자 공유용 구조화 텍스트',
         copyStructuredText: '구조화 텍스트 복사',
         downloadTxt: 'TXT 다운로드',
-        downloadConteJson: '콘티용 JSON 다운로드',
         settingsDataLabel: '설정 데이터',
         edit: '편집',
         close: '닫기',
@@ -14577,7 +14225,7 @@
         renameWork: '작품명 바꾸기',
         deleteWork: '작품 삭제',
         workDeletedToast: '작품을 삭제했습니다',
-        notScriptToast: '각본 형식이 아니어서 「그 외」로 불러왔습니다. 콘티용 JSON에는 들어가지 않습니다. 문서 구분에서 바꿀 수 있습니다',
+        notScriptToast: '각본 형식이 아니어서 「그 외」로 불러왔습니다. 문서 구분에서 바꿀 수 있습니다',
         versionActiveBadge: '사용 중',
         versionApply: '이 버전으로',
         versionFlyoutTitle: '버전',
@@ -14670,7 +14318,6 @@
         shareTextLabel: 'Structured text for LLM/workers',
         copyStructuredText: 'Copy Structured Text',
         downloadTxt: 'Download TXT',
-        downloadConteJson: 'Download Conte JSON',
         settingsDataLabel: 'Settings Data',
         edit: 'Edit',
         close: 'Close',
@@ -14880,7 +14527,7 @@
         renameWork: 'Rename Work',
         deleteWork: 'Delete Work',
         workDeletedToast: 'Work deleted',
-        notScriptToast: 'This file does not read as a script, so it was imported as Other and is left out of the storyboard JSON. Change it under Document Type',
+        notScriptToast: 'This file does not read as a script, so it was imported as Other. Change it under Document Type',
         versionActiveBadge: 'In use',
         versionApply: 'Use this',
         versionFlyoutTitle: 'Versions',
@@ -15696,7 +15343,7 @@
     }
 
     function docTitleById(project, id) {
-      const doc = conteExportDocumentById(project || state.project, id);
+      const doc = ((project || state.project || {}).documents || []).find(item => item.id === id);
       return doc ? (doc.title || doc.id) : (id || '');
     }
 
@@ -21981,41 +21628,6 @@
       return lines.join('\n');
     }
 
-    function conteExportFilenamePart(value) {
-      const clean = norm(value || 'untitled')
-        .replace(/[\\/:*?"<>|]+/g, '_')
-        .replace(/\s+/g, '_')
-        .replace(/^_+|_+$/g, '')
-        .slice(0, 80);
-      return clean || 'untitled';
-    }
-
-    function conteExportTimestampPart(value) {
-      return String(value || nowIso()).replace(/[-:]/g, '').replace(/\..*$/, '').replace('T', '_');
-    }
-
-    function conteExportFilename(project, generatedAt) {
-      const title = conteExportFilenamePart(conteExportProjectTitle(project));
-      const episode = conteExportFilenamePart(project && project.project && project.project.episode || '');
-      const parts = ['scenario_to_conte', title];
-      if (episode && episode !== 'untitled') parts.push(episode);
-      parts.push(conteExportTimestampPart(generatedAt));
-      return parts.join('_') + '.json';
-    }
-
-    function conteExportDocumentOrderIndex(project) {
-      const index = new Map();
-      if (!project) return index;
-      const walk = (parentId) => {
-        documentTreeChildren(project, parentId).forEach((item) => {
-          if (item.nodeType === 'document') index.set(item.node.id, index.size);
-          else walk(item.node.id);
-        });
-      };
-      walk('root');
-      return index;
-    }
-
     function downloadBlob(text, filename, type) {
       const blob = new Blob([text], { type: type || 'text/plain;charset=utf-8' });
       const a = document.createElement('a');
@@ -22211,13 +21823,6 @@
     function downloadStructuredText() {
       saveActiveInputToDocument();
       downloadBlob(buildStructuredText(state.project), 'scenario_material_control_package.txt', 'text/plain;charset=utf-8');
-    }
-
-    function downloadConteJsonPackage() {
-      saveActiveInputToDocument();
-      const project = ensureProjectShape(state.project);
-      const pkg = buildConteJsonPackage(project, { generatorName: APP_NAME + ' ' + APP_VERSION, documentOrder: conteExportDocumentOrderIndex(project) });
-      downloadBlob(JSON.stringify(pkg, null, 2), conteExportFilename(state.project, pkg.generator.generatedAt), 'application/json;charset=utf-8');
     }
 
     async function loadProjectJsonFile(file) {
@@ -22583,7 +22188,6 @@
       $('copyJsonBtn').addEventListener('click', () => copyText(renderJson(true)));
       $('copyShareBtnInline').addEventListener('click', () => copyText(renderShareOutput(true)));
       $('downloadTextBtn').addEventListener('click', downloadStructuredText);
-      $('downloadConteJsonBtn').addEventListener('click', downloadConteJsonPackage);
       $('printShareBtn').addEventListener('click', () => { renderShareOutput(true); window.print(); });
       $('entityFilter').addEventListener('change', () => { renderMaterialTypeTabs(); renderEntities(); });
       document.querySelectorAll('#middleTabs .tab').forEach(btn => btn.addEventListener('click', () => {
